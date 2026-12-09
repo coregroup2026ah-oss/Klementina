@@ -16,6 +16,8 @@ for %%f in (lang\*.txt) do call set RES=%%RES%% /resource:"%%f",lang.%%~nxf
 copy /y vendor\zxing\zxing.dll bin\ >nul
 if not exist bin\qpdf mkdir bin\qpdf
 xcopy /y /d /q vendor\qpdf\* bin\qpdf\ >nul
+if not exist bin\vtracer mkdir bin\vtracer
+xcopy /y /d /q vendor\vtracer\* bin\vtracer\ >nul
 if not exist bin\ffmpeg mkdir bin\ffmpeg
 xcopy /y /d /q vendor\ffmpeg\* bin\ffmpeg\ >nul
 "%FW%\csc.exe" /nologo /target:exe /main:Klementina.SelfTest /nowarn:1701,1702 /utf8output ^

@@ -15,6 +15,8 @@ rem bundled third-party pieces next to the exe
 copy /y vendor\zxing\zxing.dll bin\ >nul
 if not exist bin\qpdf mkdir bin\qpdf
 xcopy /y /d /q vendor\qpdf\* bin\qpdf\ >nul
+if not exist bin\vtracer mkdir bin\vtracer
+xcopy /y /d /q vendor\vtracer\* bin\vtracer\ >nul
 if not exist bin\ffmpeg mkdir bin\ffmpeg
 xcopy /y /d /q vendor\ffmpeg\* bin\ffmpeg\ >nul
 

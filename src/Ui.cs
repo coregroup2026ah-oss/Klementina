@@ -566,11 +566,13 @@ namespace Klementina
                         g.DrawString("Convert files where you drag them", f, tb, new RectangleF(0, h * 0.62f + 96 * u, w, 20 * u), sf);
                     }
                     // the maker, quietly at the foot of the panel
-                    using (var f = new Font("Segoe UI", 9.5f * u, GraphicsUnit.Pixel))
+                    // (below the tagline, which ends at 0.62 h + 116 u)
+                    using (var f = new Font("Segoe UI", 8.5f * u, GraphicsUnit.Pixel))
                     using (var tb = new SolidBrush(Color.FromArgb(175, 255, 236, 218)))
                     {
-                        g.DrawString("بواسطة بيدر للتكنولوجيا", f, tb, new RectangleF(0, h - 40 * u, w, 16 * u), sf);
-                        g.DrawString("by Bayder Technology", f, tb, new RectangleF(0, h - 24 * u, w, 16 * u), sf);
+                        float top = Math.Max(h * 0.62f + 122 * u, h - 32 * u);
+                        g.DrawString("بواسطة بيدر للتكنولوجيا", f, tb, new RectangleF(0, top, w, 14 * u), sf);
+                        g.DrawString("by Bayder Technology", f, tb, new RectangleF(0, top + 13 * u, w, 14 * u), sf);
                     }
                 }
             }

@@ -19,7 +19,7 @@
 ## التحويلات
 | النوع | إلى |
 |---|---|
-| صور (JPG، PNG، WebP، HEIC، AVIF، TIFF، BMP، GIF، ICO، **SVG**) | PNG، JPG، WebP، AVIF، HEIC*، BMP، GIF، TIFF، ICO، PDF |
+| صور (JPG، PNG، WebP، HEIC، AVIF، TIFF، BMP، GIF، ICO، **SVG**) | PNG، JPG، WebP، AVIF، HEIC*، BMP، GIF، TIFF، ICO، PDF، **SVG** (رسم متجه قابل للتعديل) |
 | فيديو (MP4، MOV، MKV، WebM، AVI، WMV…) | MP4، MOV، MKV، WebM، GIF، AVI، WMV، MP3، M4A |
 | صوت (MP3، M4A، WAV، FLAC، OGG، Opus، AIFF، WMA) | كل صيغ الصوت |
 | PDF | Word، PowerPoint، Excel، EPUB، Markdown، نص، PNG، JPG |
@@ -69,7 +69,7 @@
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.1.0.exe   (يحتاج Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.2.0.exe   (يحتاج Inno Setup 6.7+)
 tests\run-tests.cmd <مجلد فارغ>
 ```
 
@@ -77,6 +77,7 @@ tests\run-tests.cmd <مجلد فارغ>
 - FFmpeg 9.0.2 (gyan.dev، رخصة GPL) — `vendor\ffmpeg` (يُنزَّل بـ `tools\get-ffmpeg.ps1`)
 - qpdf 12.4.2 (رخصة Apache-2.0) — `vendor\qpdf`
 - ZXing.Net 0.16.11 (رخصة Apache-2.0) — `vendor\zxing`
+- VTracer 1.0.0 (رخصة MIT) — `vendor\vtracer`، لتحويل الصور إلى SVG
 
 ## الرخصة
 © 2026 بيدر للتكنولوجيا (Bayder Technology). مرخّص بـ GPL-3.0، انظر ملف [LICENSE](LICENSE).
@@ -93,7 +94,7 @@ While dragging a file, tap **Shift** for the format wheel, **Ctrl** for tools, o
 The result is always saved as a new copy next to the original. Nothing is uploaded anywhere: everything runs on your PC.
 
 ### What it can do
-- **Convert** images (including HEIC, AVIF and SVG), video, audio, PDF, Word/ODT/RTF documents, Markdown and HTML, EPUB, presentations, spreadsheets, subtitles and archives.
+- **Convert** images (including HEIC, AVIF and SVG, and pictures to editable SVG vectors), video, audio, PDF, Word/ODT/RTF documents, Markdown and HTML, EPUB, presentations, spreadsheets, subtitles and archives.
 - **Images:** compress (also to a target size), adjust, crop, annotate, redact, add a background, collage, combine into PDF, read QR codes, resize, rotate, strip metadata.
 - **Video and audio:** compress, trim with preview or waveform, speed, merge, split, crop, bleep, channels, normalize loudness, edit song tags.
 - **PDF:** compress, merge, split, reorder pages, extract pages, rotate, convert to Word with the pictures, colours, fonts, backgrounds, headings, lists and tables kept (no Office needed), with Arabic laid out right to left; the exact copy puts every line back on its underline and dots. PDF to PowerPoint makes a slide per page that looks like the page, with real, editable text boxes (no PowerPoint needed), and PDF or CSV to Excel needs no Excel either. Scanned pages and designs saved as pictures are read with the OCR built into Windows (Arabic and English), rebuilding tables, colours and two-column layouts, with the photos cut out and put back in place.
@@ -119,7 +120,7 @@ Klementina builds with the C# compiler that already ships with Windows (.NET Fra
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.1.0.exe   (needs Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.2.0.exe   (needs Inno Setup 6.7+)
 tests\run-tests.cmd <empty folder>
 ```
 
@@ -127,6 +128,7 @@ tests\run-tests.cmd <empty folder>
 - FFmpeg 9.0.2 (gyan.dev build, GPL), `vendor\ffmpeg`
 - qpdf 12.4.2 (Apache-2.0), `vendor\qpdf`
 - ZXing.Net 0.16.11 (Apache-2.0), `vendor\zxing`
+- VTracer 1.0.0 (MIT), `vendor\vtracer`, for pictures to SVG
 
 ### License
 © 2026 Bayder Technology. Licensed under GPL-3.0. See [LICENSE](LICENSE).

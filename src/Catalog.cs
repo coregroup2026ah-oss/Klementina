@@ -111,6 +111,7 @@ namespace Klementina
                         Fmt(l, same, e.ToUpperInvariant(), e, e == "webp" || e == "avif" ? "ffmpeg" : null, ImageOps.ConvertTo, e == "avif");
                     }
                     Fmt(l, same, "PDF", "pdf", null, ImageOps.ConvertTo);
+                    Fmt(l, same, "SVG", "svg", "vtracer", ImageOps.ToSvg, true);              // traced vector shapes
                     break;
                 case Cat.Video:
                     foreach (var e in new[] { "mp4", "mov", "mkv", "webm", "gif", "mp3", "m4a", "avi", "wmv" })

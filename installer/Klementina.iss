@@ -1,5 +1,5 @@
 ; Installer for Klementina. Build with: installer\build-setup.cmd  (needs Inno Setup 6.7+)
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define Root ".."
 #ifndef FfmpegDir
   #define FfmpegDir Root + "\vendor\ffmpeg"
@@ -69,6 +69,7 @@ Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#FfmpegDir}\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "{#FfmpegDir}\LICENSE.txt"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#Root}\vendor\qpdf\*"; DestDir: "{app}\qpdf"; Flags: ignoreversion
+Source: "{#Root}\vendor\vtracer\*"; DestDir: "{app}\vtracer"; Flags: ignoreversion
 Source: "{#Root}\vendor\zxing\zxing.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 

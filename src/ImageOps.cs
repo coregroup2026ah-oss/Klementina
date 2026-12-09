@@ -241,6 +241,50 @@ namespace Klementina
             return new List<string> { SaveAs(img, Ops.Out(src, ext), ext, Settings.JpegQuality) };
         }
 
+        /// Picture → SVG (vector shapes you can edit and scale without blur), traced by VTracer. A small picture is
+        /// enlarged to about 2000 px first: the tracer then keeps thin lines, small text and the dots of Arabic
+        /// letters, which it would otherwise drop as noise. The SVG keeps the picture's own size.
+        public static List<string> ToSvg(string src, string ext)
+        {
+            if (Engines.Vtracer == null) throw new Exception("VTracer is missing");
+            string dest = Ops.Out(src, "svg");
+            string tmp = Ops.TempDir();
+            try
+            {
+                var img = Load(src);
+                int w = img.PixelWidth, h = img.PixelHeight;
+                double k = Math.Max(1, Math.Min(4, 2000.0 / Math.Max(w, h)));
+                if (k > 1.05) img = Scale(img, k);
+                string png = Path.Combine(tmp, "in.png"), svg = Path.Combine(tmp, "out.svg");
+                // colours in steps of 10 first: a smooth gradient (sky, shading, glow) has no edges for the tracer to
+                // follow and would come out one flat colour; in steps it becomes bands that look like the gradient
+                using (var b = ToGdi(img))
+                using (var argb = b.Clone(new System.Drawing.Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    var d = argb.LockBits(new System.Drawing.Rectangle(0, 0, argb.Width, argb.Height), System.Drawing.Imaging.ImageLockMode.ReadWrite, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    var px = new byte[d.Stride * d.Height];
+                    System.Runtime.InteropServices.Marshal.Copy(d.Scan0, px, 0, px.Length);
+                    for (int i = 0; i < px.Length; i += 4)
+                        for (int c = 0; c < 3; c++) px[i + c] = (byte)Math.Min(255, (px[i + c] + 5) / 10 * 10);
+                    System.Runtime.InteropServices.Marshal.Copy(px, 0, d.Scan0, px.Length);
+                    argb.UnlockBits(d);
+                    argb.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                string log;
+                int code = Ops.Run(Engines.Vtracer, "-i " + Ops.Q(png) + " -o " + Ops.Q(svg) + " --mode spline -f 4 -p 8 -g 8", out log);
+                if (code != 0 || !File.Exists(svg)) throw new Exception(string.IsNullOrWhiteSpace(log) ? "VTracer failed" : log.Trim());
+                string s = File.ReadAllText(svg);
+                // the traced coordinates are in the enlarged picture's pixels: show them at the original size
+                var m = System.Text.RegularExpressions.Regex.Match(s, "<svg([^>]*?)\\swidth=\"(\\d+)\"\\s+height=\"(\\d+)\"");
+                if (m.Success)
+                    s = s.Substring(0, m.Index) + "<svg" + m.Groups[1].Value + " width=\"" + w + "\" height=\"" + h + "\" viewBox=\"0 0 " +
+                        m.Groups[2].Value + " " + m.Groups[3].Value + "\"" + s.Substring(m.Index + m.Length);
+                File.WriteAllText(dest, s, new System.Text.UTF8Encoding(false));
+                return new List<string> { dest };
+            }
+            finally { Ops.TryDelete(tmp); }
+        }
+
         // ---------- tools ----------
 
         public static OpResult Compress(List<string> files)
