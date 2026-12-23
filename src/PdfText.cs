@@ -1164,8 +1164,13 @@ namespace Klementina
                     };
                     if (at != null)
                     {
+                        double wide = adv * scaleX;
+                        var one = list.Count > 0 ? list[list.Count - 1] : null;
                         if (actualDepthUsed != actual.Count) { list.Add(make(at)); actualDepthUsed = actual.Count; }
-                        else if (list.Count > 0) list[list.Count - 1].W = Math.Max(list[list.Count - 1].W, trm.E + adv * scaleX - list[list.Count - 1].X);
+                        // the span began with an accent (a raised glyph with no width, drawn before its letter): the text
+                        // belongs where the letter is, on the line, not up where the accent sits
+                        else if (one != null && one.W < size * 0.05 && wide >= size * 0.05) { one.X = trm.E; one.Y = trm.F; one.W = wide; one.Size = size; }
+                        else if (one != null && wide >= size * 0.05) one.W = Math.Max(one.W, trm.E + wide - one.X);
                     }
                     else if (text.Length > 0 && size > 0.5) list.Add(make(text));
                     tm = Matrix.Of(1, 0, 0, 1, adv, 0) * tm;

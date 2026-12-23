@@ -33,6 +33,65 @@ namespace Klementina
         static readonly DateTime started = DateTime.Now;
         static int pass, fail, skip;
 
+        /// A picture with a QR code and something else on it: "other" is drawn as bars of the given height.
+        static string CodePicture(string dir, string name, int barHeight, RotateFlipType turn)
+        {
+            string file = Path.Combine(dir, name + ".png");
+            bool sideways = turn == RotateFlipType.Rotate90FlipNone || turn == RotateFlipType.Rotate270FlipNone;
+            var qr = new ZXing.BarcodeWriter { Format = ZXing.BarcodeFormat.QR_CODE, Options = new ZXing.Common.EncodingOptions { Width = 300, Height = 300, Margin = 2 } };
+            var ean = new ZXing.BarcodeWriter { Format = ZXing.BarcodeFormat.EAN_13, Options = new ZXing.Common.EncodingOptions { Width = 520, Height = 200, Margin = 12, PureBarcode = true } };
+            using (var bmp = new Bitmap(1200, 800))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                using (var q = qr.Write("https://example.com/a"))
+                using (var e = ean.Write("6291041500213"))
+                {
+                    g.Clear(Color.White);
+                    if (!sideways) g.DrawImage(q, new Rectangle(60, 440, 300, 300));   // the library finds no sideways bars next to a QR code
+                    g.DrawImage(e, new Rectangle(560, 120, e.Width, barHeight), new Rectangle(0, 20, e.Width, barHeight), GraphicsUnit.Pixel);
+                }
+                bmp.RotateFlip(turn);
+                bmp.Save(file, ImageFormat.Png);
+            }
+            return file;
+        }
+
+        static void CodesAndMarks(string dir)
+        {
+            Func<string, string> read = f => ImageOps.ReadCodes(new List<string> { f }).ClipboardText;
+            Func<OpResult> none = () => new OpResult { Quiet = true };
+            // a thin row that only looks like a barcode (as a line of writing can) is not read as one
+            Try("no false barcode", () => { var s = read(CodePicture(dir, "thin", 8, RotateFlipType.RotateNoneFlipNone)); if (s != "https://example.com/a") throw new Exception("got " + s); return none(); });
+            foreach (var turn in new[] { RotateFlipType.RotateNoneFlipNone, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone })
+            {
+                var way = turn;
+                Try("real barcode " + way, () => { var s = read(CodePicture(dir, "tall-" + way, 120, way)); if (!s.Contains("6291041500213")) throw new Exception("got " + s); return none(); });
+            }
+            // browsers write an accented letter as one span whose accent comes first, raised and without width: مولّداً
+            Try("accents stay on their word", () =>
+            {
+                string stream = "BT /F1 16 Tf 1 0 0 1 300 700 Tm\n" +
+                    "/Span <</ActualText <FEFF0627064B>>> BDC 0 4 Td (A) Tj 0 -4 Td (B) Tj EMC\n" +
+                    "/Span <</ActualText <FEFF062F>>> BDC 8 0 Td (B) Tj EMC\n" +
+                    "/Span <</ActualText <FEFF06440651>>> BDC 8.5 6 Td (A) Tj -.5 -6 Td (B) Tj EMC\n" +
+                    "/Span <</ActualText <FEFF0648>>> BDC 8 0 Td (B) Tj EMC\n" +
+                    "/Span <</ActualText <FEFF0645>>> BDC 8 0 Td (B) Tj EMC ET";
+                string pdf = Path.Combine(dir, "accents.pdf");
+                var sb = new StringBuilder("%PDF-1.7\n"); var at = new List<int>();
+                foreach (var o in new[] { "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+                    "<</Length " + stream.Length + ">>\nstream\n" + stream + "\nendstream",
+                    "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[0 500]>>" })
+                { at.Add(sb.Length); sb.Append(at.Count + " 0 obj\n" + o + "\nendobj\n"); }
+                int xref = sb.Length;
+                sb.Append("xref\n0 6\n0000000000 65535 f \n" + string.Concat(at.Select(x => x.ToString("0000000000") + " 00000 n \n")) + "trailer<</Size 6/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+                File.WriteAllText(pdf, sb.ToString(), Encoding.ASCII);
+                string text = File.ReadAllText(PdfOps.ToText(pdf, "txt")[0]).Trim();
+                if (text != "\u0645\u0648\u0644\u0651\u062F\u0627\u064B") throw new Exception("got " + text);
+                return none();
+            });
+        }
+
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
 
@@ -198,6 +257,14 @@ namespace Klementina
                 bool pass = File.Exists(video) && probe.Contains("60 tbr") && withHalo > 60;
                 Console.WriteLine(pass ? "PASS halo" : "FAIL halo");
                 return pass ? 0 : 1;
+            }
+            if (args[0] == "--codes-marks") // --codes-marks <dir>: barcodes in pictures, Arabic letters with accents in a PDF
+            {
+                Settings.Load(); Engines.Refresh(); Directory.CreateDirectory(args[1]);
+                CodesAndMarks(args[1]);
+                Console.WriteLine(log);
+                Console.WriteLine("PASS " + pass + "  FAIL " + fail);
+                return fail;
             }
             if (args[0] == "--help-shot") // render the help window to a PNG  [language]
             {
@@ -689,6 +756,7 @@ namespace Klementina
             var writer = new ZXing.BarcodeWriter { Format = ZXing.BarcodeFormat.QR_CODE, Options = new ZXing.QrCode.QrCodeEncodingOptions { Width = 300, Height = 300, Margin = 2, CharacterSet = "UTF-8" } };
             using (var qb = writer.Write("https://example.com/كلمنتينة")) qb.Save(qr, ImageFormat.Png);
             Try("read qr", () => { var r = ImageOps.ReadCodes(new List<string> { qr }); if (r.ClipboardText != "https://example.com/كلمنتينة") throw new Exception("got " + r.ClipboardText); return r; });
+            CodesAndMarks(dir);
             // compression levels (the Compress window's choices)
             for (int lv = 0; lv < 4; lv++)
             {

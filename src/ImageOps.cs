@@ -453,7 +453,7 @@ namespace Klementina
                 {
                     var reader = new ZXing.BarcodeReader { AutoRotate = true, Options = new ZXing.Common.DecodingOptions { TryHarder = true, TryInverted = true } };
                     var results = reader.DecodeMultiple(bmp);
-                    if (results != null) found.AddRange(results.Select(r => r.Text));
+                    if (results != null) found.AddRange(results.Where(r => IsMatrixCode(r) || IsRealBarcode(bmp, r)).Select(r => r.Text));
                 }
             }
             if (found.Count == 0) throw new Exception(S.T("no_code"));
@@ -462,6 +462,61 @@ namespace Klementina
             Uri uri;
             if (found.Count == 1 && Uri.TryCreate(found[0], UriKind.Absolute, out uri) && (uri.Scheme == "http" || uri.Scheme == "https")) res.Link = found[0];
             return res;
+        }
+
+        static bool IsMatrixCode(ZXing.Result r)
+        {
+            return r.BarcodeFormat == ZXing.BarcodeFormat.QR_CODE || r.BarcodeFormat == ZXing.BarcodeFormat.DATA_MATRIX ||
+                   r.BarcodeFormat == ZXing.BarcodeFormat.AZTEC || r.BarcodeFormat == ZXing.BarcodeFormat.PDF_417 || r.BarcodeFormat == ZXing.BarcodeFormat.MAXICODE;
+        }
+
+        /// A striped barcode is read from a single row of pixels, and a row through a line of writing can look like one
+        /// by chance. Real bars are tall: rows a little above and below must say the same thing.
+        static bool IsRealBarcode(System.Drawing.Bitmap bmp, ZXing.Result r)
+        {
+            if (BarsAreReal(bmp, r)) return true;
+            // a barcode standing on its side is reported where it lies after the reader turned the picture
+            foreach (var turn in new[] { System.Drawing.RotateFlipType.Rotate90FlipNone, System.Drawing.RotateFlipType.Rotate270FlipNone })
+                using (var turned = (System.Drawing.Bitmap)bmp.Clone())
+                {
+                    turned.RotateFlip(turn);
+                    if (BarsAreReal(turned, r)) return true;
+                }
+            return false;
+        }
+
+        static bool BarsAreReal(System.Drawing.Bitmap bmp, ZXing.Result r)
+        {
+            var pts = r.ResultPoints == null ? null : r.ResultPoints.Where(p => p != null).ToArray();
+            if (pts == null || pts.Length < 2) return false;
+            var a = pts[0]; var b = pts[pts.Length - 1];
+            double dx = b.X - a.X, dy = b.Y - a.Y, len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 20) return false;
+            dx /= len; dy /= len;
+            int edge = (int)(len * 0.14), pad = 20, w = (int)len + 2 * edge, same = 0;
+            var reader = new ZXing.BarcodeReader { Options = new ZXing.Common.DecodingOptions {
+                TryHarder = true, TryInverted = true, PossibleFormats = new List<ZXing.BarcodeFormat> { r.BarcodeFormat } } };
+            foreach (double off in new[] { -0.12, -0.08, -0.05, -0.03, 0.03, 0.05, 0.08, 0.12 })
+            {
+                double ox = a.X - dy * off * len - dx * edge, oy = a.Y + dx * off * len - dy * edge;
+                using (var row = new System.Drawing.Bitmap(w + 2 * pad, 24))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(row))
+                    {
+                        g.Clear(System.Drawing.Color.White);
+                        for (int i = 0; i < w; i++)
+                        {
+                            int x = (int)Math.Round(ox + dx * i), y = (int)Math.Round(oy + dy * i);
+                            if (x < 0 || y < 0 || x >= bmp.Width || y >= bmp.Height) continue;
+                            using (var pen = new System.Drawing.Pen(bmp.GetPixel(x, y))) g.DrawLine(pen, pad + i, 0, pad + i, 23);
+                        }
+                    }
+                    ZXing.Result again = null;
+                    try { again = reader.Decode(row); } catch { }      // the library trips over some very thin pictures
+                    if (again != null && again.Text == r.Text && ++same >= 3) return true;
+                }
+            }
+            return false;
         }
 
         public static OpResult CopyToClipboard(List<string> files)
