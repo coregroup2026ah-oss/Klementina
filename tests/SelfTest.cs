@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -13,9 +13,28 @@ namespace Klementina
     /// Usage: SelfTest.exe <empty work dir>
     static class SelfTest
     {
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, int rop);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+
+        /// The screen as a recorder sees it, including see-through (layered) windows.
+        static void GrabWithLayers(Bitmap b, Point at)
+        {
+            using (var g = Graphics.FromImage(b))
+            {
+                IntPtr dst = g.GetHdc(), src = GetDC(IntPtr.Zero);
+                BitBlt(dst, 0, 0, b.Width, b.Height, src, at.X, at.Y, 0x00CC0020 | 0x40000000);
+                ReleaseDC(IntPtr.Zero, src);
+                g.ReleaseHdc(dst);
+            }
+        }
+
         static StringBuilder log = new StringBuilder();
         static readonly DateTime started = DateTime.Now;
         static int pass, fail, skip;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
 
         [STAThread]
         static int Main(string[] args)
@@ -63,6 +82,133 @@ namespace Klementina
                 f.Close();
                 return 0;
             }
+            if (args[0] == "--screen-settings-shot") // render the recording & shortcuts window to a PNG  [scale] [language]
+            {
+                Settings.Load(); Engines.Refresh();
+                if (args.Length > 2) SettingsForm.TestScale = float.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture);
+                if (args.Length > 3) Settings.Lang = args[3];
+                var f = new ScreenSettingsForm();
+                f.Show(); Application.DoEvents();
+                using (var b = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); b.Save(args[1], ImageFormat.Png); }
+                f.Close();
+                return 0;
+            }
+            if (args[0] == "--hotkeybox-test") // real key presses into a shortcut box
+            {
+                Settings.Load();
+                var f = new Form { Width = 400, Height = 200, StartPosition = FormStartPosition.CenterScreen, TopMost = true };
+                var first = new Button { Text = "x", Location = new Point(10, 10) };
+                var box = new HotkeyBox { Location = new Point(10, 60), Width = 200, Value = "Ctrl+Alt+S" };
+                var after = new Button { Text = "y", Location = new Point(10, 110) };
+                f.Controls.AddRange(new Control[] { first, box, after });
+                int capturing = 0;
+                HotkeyBox.Capturing += on => capturing += on ? 1 : -1;
+                f.Show(); Application.DoEvents();
+                Ui.ForceForeground(f.Handle); box.Focus(); Application.DoEvents();
+                Action<byte, bool> key = (vk, up) => keybd_event(vk, 0, up ? 2u : 0u, UIntPtr.Zero);
+                Action pump = () => { for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(15); } };
+                bool listened = capturing == 1;
+                key(0x11, false); key(0x10, false); key((byte)'K', false); key((byte)'K', true); key(0x10, true); key(0x11, true); pump();
+                string got1 = box.Value; bool left = !box.Focused && capturing == 0;
+                box.Focus(); pump();
+                key((byte)'K', false); key((byte)'K', true); pump();          // a letter alone is refused
+                string got2 = box.Value, shown2 = box.Text;
+                key(0x77, false); key(0x77, true); pump();                    // F8 alone is fine
+                string got3 = box.Value;
+                box.Focus(); pump();
+                key(0x08, false); key(0x08, true); pump();                    // Backspace clears
+                string got4 = box.Value;
+                f.Close(); pump();
+                Console.WriteLine("listened=" + listened + " ctrl+shift+k=" + got1 + " moved-on=" + left + " letter-alone=" + got2 + " (" + shown2 + ") F8=" + got3 + " backspace='" + got4 + "' capturing-after-close=" + capturing);
+                bool pass = listened && got1 == "Ctrl+Shift+K" && left && got2 == "Ctrl+Shift+K" && got3 == "F8" && got4 == "" && capturing == 0;
+                Console.WriteLine(pass ? "PASS hotkeybox" : "FAIL hotkeybox");
+                return pass ? 0 : 1;
+            }
+            if (args[0] == "--record") // --record <out mp4> <seconds> <fps> <mic 0|1> [x y w h]: one real recording
+            {
+                Settings.Load(); Engines.Refresh(); Native.MakeDpiAware();
+                Settings.RecordFps = int.Parse(args[3]); Settings.RecordMic = args[4] == "1"; Settings.RecordQuality = "high"; Settings.RecordHeight = 0;
+                var where = args.Length > 8 ? new Rectangle(int.Parse(args[5]), int.Parse(args[6]), int.Parse(args[7]), int.Parse(args[8])) : Screen.PrimaryScreen.Bounds;
+                Ops.TryDelete(args[1]);
+                var rc = new ScreenRecorder(where, args[1]);
+                rc.Start();
+                var rsw = System.Diagnostics.Stopwatch.StartNew();
+                while (rsw.Elapsed.TotalSeconds < double.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture)) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                rc.Stop();
+                foreach (var tr in Program.TestResults) foreach (var er in tr.Errors) Console.WriteLine("ERR " + er);
+                Console.WriteLine(ScreenRecorder.LastGrabber + " " + ScreenRecorder.LastMessage);
+                return 0;
+            }
+            if (args[0] == "--halo-test") // --halo-test <out dir>: record around the pointer with the yellow circle and click rings
+            {
+                Settings.Load(); Engines.Refresh(); Native.MakeDpiAware();
+                string od = args[1]; Directory.CreateDirectory(od);
+                Settings.RecordHalo = true; Settings.RecordClicks = true; Settings.RecordCursor = false;
+                Settings.RecordFps = 60; Settings.RecordQuality = "small"; Settings.RecordMic = false;
+                var scr = Screen.PrimaryScreen.Bounds;
+                var cur = new Point(scr.Left + 400, scr.Top + 300);
+                CursorHalo.TestAt = cur;
+                var area = new Rectangle(Math.Max(scr.Left, Math.Min(scr.Right - 320, cur.X - 160)), Math.Max(scr.Top, Math.Min(scr.Bottom - 180, cur.Y - 90)), 320, 180);
+                string video = Path.Combine(od, "halo.mp4");
+                Ops.TryDelete(video);
+                var rec = new ScreenRecorder(area, video);
+                rec.Start();
+                var haloField = typeof(ScreenRecorder).GetField("halo", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var plain = new Bitmap(area.Width, area.Height);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                long nextClick = 300;
+                while (sw.ElapsedMilliseconds < 2600)
+                {
+                    if (sw.ElapsedMilliseconds > nextClick) { var h = haloField.GetValue(rec) as CursorHalo; if (h != null) h.TestClick(nextClick % 600 == 0); nextClick += 300; }
+                    if (sw.ElapsedMilliseconds > 1500 && sw.ElapsedMilliseconds < 1560)
+                    {
+                        using (var g = Graphics.FromImage(plain)) g.CopyFromScreen(area.Location, Point.Empty, area.Size);   // without the layered circle
+                        using (var withLayers = new Bitmap(area.Width, area.Height))
+                        {
+                            GrabWithLayers(withLayers, area.Location);
+                            withLayers.Save(Path.Combine(od, "halo-captureblt.png"), ImageFormat.Png);
+                        }
+                        var hh = haloField.GetValue(rec) as CursorHalo;
+                        Console.WriteLine("halo: " + (hh == null ? "none" : hh.Visible + " " + hh.Bounds + " cursor " + Cursor.Position));
+                    }
+                    Application.DoEvents(); System.Threading.Thread.Sleep(10);
+                }
+                rec.Stop();
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                while (!File.Exists(video) && wait.ElapsedMilliseconds < 20000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                System.Threading.Thread.Sleep(500);
+                string probe; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(video), out probe);
+                string frame = Path.Combine(od, "halo-frame.png");
+                string flog; Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -y -ss 1.5 -i " + Ops.Q(video) + " -frames:v 1 " + Ops.Q(frame), out flog);
+                plain.Save(Path.Combine(od, "halo-plain.png"), ImageFormat.Png);
+                Func<Bitmap, double> yellow = b =>   // strongly yellow pixels around the spot where the circle is
+                {
+                    int n = 0, cx = cur.X - area.X, cy = cur.Y - area.Y;
+                    for (int y = Math.Max(0, cy - 30); y < Math.Min(b.Height, cy + 30); y++)
+                        for (int x = Math.Max(0, cx - 30); x < Math.Min(b.Width, cx + 30); x++)
+                        {
+                            var c = b.GetPixel(x, y);
+                            if (c.R > 170 && c.G > 130 && c.B < 100) n++;
+                        }
+                    return n;
+                };
+                double withHalo = 0, without = yellow(plain);
+                if (File.Exists(frame)) using (var fb = new Bitmap(frame)) withHalo = yellow(fb);
+                Console.WriteLine("video " + (File.Exists(video) ? Ops.Size(new FileInfo(video).Length) : "missing") + "  60fps=" + probe.Contains("60 tbr") + "  yellow: with " + withHalo.ToString("0") + " / without " + without.ToString("0"));
+                bool pass = File.Exists(video) && probe.Contains("60 tbr") && withHalo > 60;
+                Console.WriteLine(pass ? "PASS halo" : "FAIL halo");
+                return pass ? 0 : 1;
+            }
+            if (args[0] == "--help-shot") // render the help window to a PNG  [language]
+            {
+                Settings.Load();
+                if (args.Length > 2) Settings.Lang = args[2];
+                var f = new HelpForm();
+                f.Show(); Application.DoEvents();
+                using (var b = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); b.Save(args[1], ImageFormat.Png); }
+                f.Close();
+                return 0;
+            }
             if (args[0] == "--baselines") // --baselines <pdf> <out txt>: every text line of page 1 with its baseline and edges
             {
                 Engines.Refresh();
@@ -75,6 +221,12 @@ namespace Klementina
                         p0.Y0 + p0.Height - l.Baseline, l.Left - p0.X0, l.Right - p0.X0, l.Size, string.Concat(l.Runs.Select(r => r.Text)),
                         l.Runs.Sum(r => DocxWriter.MeasurePt(r, "Arial", l.Rtl)), DocxWriter.WidthScale(l, "Arial", out fitx)));
                 File.WriteAllText(args[2], sbx.ToString(), System.Text.Encoding.UTF8);
+                return 0;
+            }
+            if (args[0] == "--to-docx") // --to-docx <pdf>: PDF → Word (exact copy), output next to the PDF
+            {
+                Settings.Load(); Engines.Refresh();
+                foreach (var o in PdfOps.ToText(args[1], "docx")) Console.WriteLine(o);
                 return 0;
             }
             if (args[0] == "--convert-all") // --convert-all <file>...: every format on the Convert wheel, outputs next to each file
@@ -98,6 +250,167 @@ namespace Klementina
                     }
                 }
                 return 0;
+            }
+            if (args[0] == "--screen-tests") // --screen-tests <out dir> <pdf>: picker, OCR, recording, PDF lock, update check
+            {
+                Settings.Load(); Settings.Lang = "ar"; Engines.Refresh(); Native.MakeDpiAware();
+                string od = args[1]; Directory.CreateDirectory(od);
+                int ok = 0, bad = 0;
+                Action<string, bool, string> check = (name, pass, info) => { if (pass) ok++; else bad++; Console.WriteLine((pass ? "ok   " : "FAIL ") + name + "  " + info); };
+
+                // 1. picker: drag an area, and paint it
+                var picker = new ScreenPicker(false);
+                picker.Show(); Application.DoEvents();
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                Action<string, MouseEventArgs> fire = (m, e) => typeof(ScreenPicker).GetMethod(m, flags).Invoke(picker, new object[] { e });
+                fire("OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, 100, 100, 0));
+                fire("OnMouseMove", new MouseEventArgs(MouseButtons.Left, 0, 500, 360, 0));
+                Application.DoEvents();
+                using (var b = new Bitmap(picker.ClientSize.Width, picker.ClientSize.Height)) { picker.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size)); b.Save(Path.Combine(od, "picker.png"), ImageFormat.Png); }
+                fire("OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, 500, 360, 0));
+                var res = picker.Picked;
+                check("picker drag", res != null && res.ImageRect == new Rectangle(100, 100, 400, 260), res == null ? "null" : res.ImageRect.ToString());
+                if (res != null) res.Frozen.Dispose();
+
+                // 2. OCR: Arabic and English text drawn into a picture
+                string img = Path.Combine(od, "ocr.png");
+                using (var b = new Bitmap(900, 220))
+                using (var g = Graphics.FromImage(b))
+                {
+                    g.Clear(Color.White);
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                    var sf = new StringFormat(StringFormatFlags.DirectionRightToLeft);
+                    g.DrawString("جامعة القدس المفتوحة 2026", new Font("Arial", 28), Brushes.Black, new RectangleF(20, 20, 860, 60), sf);
+                    g.DrawString("Klementina converts files offline", new Font("Arial", 26), Brushes.Black, 20, 120);
+                    b.Save(img, ImageFormat.Png);
+                }
+                string text = PdfOps.OcrText(img);
+                File.WriteAllText(Path.Combine(od, "ocr.txt"), text, new UTF8Encoding(false));
+                check("ocr arabic", text.Contains("جامعة القدس المفتوحة"), "");
+                check("ocr english", text.Contains("Klementina converts files offline"), "");
+
+                // 3. recording: 3 seconds of a corner of the screen, with the bar and outline
+                string video = Path.Combine(od, "rec.mp4");
+                Ops.TryDelete(video);
+                var rec = new ScreenRecorder(new Rectangle(0, 0, 640, 360), video);
+                rec.Start();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 3500) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                rec.Stop();
+                string probe; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(video), out probe);
+                check("recording", File.Exists(video) && new FileInfo(video).Length > 10000 && probe.Contains("640x360"),
+                      (File.Exists(video) ? Ops.Size(new FileInfo(video).Length) : "missing") + "  audio=" + probe.Contains("Audio:") + "  " + ScreenRecorder.LastMessage);
+
+                // 4. PDF lock / unlock
+                string pdf = Path.Combine(od, "lock-test.pdf");
+                File.Copy(args[2], pdf, true);
+                string locked = PdfTools.Lock(pdf, "s3cret كلمة");
+                string qlog; int code = Ops.Run(Engines.Qpdf, "--requires-password " + Ops.Q(locked), out qlog);
+                check("pdf locked", code == 0, "exit " + code);
+                bool wrongRefused = false;
+                try { PdfTools.Unlock(locked, "nope"); } catch (Exception ex) { wrongRefused = ex.Message == S.T("wrong_password"); }
+                check("wrong password refused", wrongRefused, "");
+                string open = PdfTools.Unlock(locked, "s3cret كلمة");
+                code = Ops.Run(Engines.Qpdf, "--requires-password " + Ops.Q(open), out qlog);
+                check("pdf unlocked", code == 2, "exit " + code);
+
+                // 5. update check
+                string tag, page;
+                bool reached = UpdateCheck.Latest(out tag, out page);
+                check("update check reaches GitHub", reached, "tag=" + (tag ?? "(none with installer)"));
+                check("version compare", UpdateCheck.IsNewer("v99.0.0") && !UpdateCheck.IsNewer("v1.0.0"), "");
+
+                // 6. empty wheel offers the screen tools and the settings
+                var items = Catalog.Build(WheelKind.Convert, new List<string>());
+                check("empty wheel", items.Count == 4 && items[3].Label == S.T("tray_settings"), string.Join(", ", items.Select(i => i.Label)));
+                foreach (var lang in new[] { "ar", "en" })
+                {
+                    Settings.Lang = lang;
+                    var w = new WheelForm();
+                    w.Present(WheelKind.Convert, new List<string>(), new Point(400, 400), true);
+                    using (var bmp = w.Snapshot())
+                    using (var bg = new Bitmap(bmp.Width, bmp.Height))
+                    {
+                        using (var g = Graphics.FromImage(bg)) { g.Clear(Color.FromArgb(70, 90, 120)); g.DrawImage(bmp, 0, 0); }
+                        bg.Save(Path.Combine(od, "empty-wheel-" + lang + ".png"), ImageFormat.Png);
+                    }
+                    w.Dismiss(); w.Dispose();
+                    var sfm = new SettingsForm();
+                    sfm.Show(); Application.DoEvents();
+                    using (var b = new Bitmap(sfm.Width, sfm.Height)) { sfm.DrawToBitmap(b, new Rectangle(0, 0, sfm.Width, sfm.Height)); b.Save(Path.Combine(od, "settings-" + lang + ".png"), ImageFormat.Png); }
+                    sfm.Close();
+                }
+                // 7. shortcuts written as text
+                uint hm, hv;
+                check("hotkey parse", Hotkey.Parse("Ctrl+Alt+Z", out hm, out hv) && hm == 3 && hv == 'Z', hm + " " + hv);
+                check("hotkey parse F key", Hotkey.Parse("Win+Shift+F9", out hm, out hv) && hm == (Hotkey.ModWin | Hotkey.ModShift) && hv == (uint)Keys.F9, hm + " " + hv);
+                check("hotkey parse plus", Hotkey.Parse("Ctrl++", out hm, out hv) && hm == Hotkey.ModCtrl && hv == (uint)Keys.Oemplus, hm + " " + hv);
+                check("hotkey refuse", !Hotkey.Parse("Foo+Z", out hm, out hv) && !Hotkey.Parse("Ctrl+Alt", out hm, out hv) && Hotkey.Valid(""), "");
+                check("hotkey same", Hotkey.Same("alt+ctrl+z", "Ctrl+Alt+Z") && !Hotkey.Same("Ctrl+Alt+Z", "Ctrl+Shift+Z"), "");
+                check("hotkey format", Hotkey.Format(true, false, true, false, Keys.D5) == "Ctrl+Shift+5", Hotkey.Format(true, false, true, false, Keys.D5));
+
+                // 8. video size: the screen's own, never above 4K, or a chosen height
+                var s4 = ScreenRecorder.OutputSize(new Size(5120, 2880), 0);
+                var s7 = ScreenRecorder.OutputSize(new Size(1920, 1080), 720);
+                var s0 = ScreenRecorder.OutputSize(new Size(642, 362), 1080);
+                check("video size", s4 == new Size(3840, 2160) && s7 == new Size(1280, 720) && s0 == new Size(642, 362), s4 + " " + s7 + " " + s0);
+
+                // 9. the texts follow the chosen shortcuts
+                string oldShot = Settings.HotkeyShot, oldWheel = Settings.HotkeyWheel;
+                Settings.HotkeyShot = "Ctrl+Shift+F1"; Settings.HotkeyWheel = "Win+Q";
+                string hm1 = S.T("help_more"), sk = S.T("set_screen_keys");
+                check("texts follow shortcuts", hm1.Contains("Ctrl+Shift+F1") && !hm1.Contains("Ctrl+Alt+S") && hm1.Contains("Win+Q") && hm1.Contains("Alt+Shift+Q") &&
+                      sk.Contains("Ctrl+Shift+F1 / Ctrl+Alt+R / Ctrl+Alt+T"), sk);
+                Settings.HotkeyShot = oldShot; Settings.HotkeyWheel = oldWheel;
+
+                // 10. a fast recording with the microphone, while something moves: count the pictures that really differ (a
+                // still screen hid a recording that froze twice a second behind its 240 fps)
+                Settings.RecordFps = 320; Settings.RecordMic = true; Settings.RecordQuality = "medium"; Settings.RecordHeight = 0;
+                string fastVideo = Path.Combine(od, "rec-fast.mp4");
+                Ops.TryDelete(fastVideo);
+                var scrb = Screen.PrimaryScreen.Bounds;
+                int hz = ScreenRecorder.RefreshRate(scrb), want = ScreenRecorder.FramesFor(320, hz);
+                var mover = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(scrb.X, scrb.Y, 400, 60), TopMost = true, ShowInTaskbar = false, BackColor = Color.Black };
+                mover.Show();
+                var rec2 = new ScreenRecorder(scrb, fastVideo);
+                rec2.Start();
+                sw = System.Diagnostics.Stopwatch.StartNew();
+                int step = 0;
+                using (var mg = mover.CreateGraphics())
+                    while (sw.ElapsedMilliseconds < 3500)
+                    {
+                        mg.FillRectangle(Brushes.Black, step % 360, 10, 40, 40);
+                        step += 4;
+                        mg.FillRectangle(Brushes.White, step % 360, 10, 40, 40);
+                        DwmFlush();
+                        if (step % 40 == 0) Application.DoEvents();
+                    }
+                rec2.Stop();
+                mover.Close();
+                string probe2; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(fastVideo), out probe2);
+                string cnt; Ops.Run(Engines.Ffmpeg, "-hide_banner -ss 1.7 -t 2 -i " + Ops.Q(fastVideo) + " -an -vf crop=400:60:0:0,mpdecimate=hi=600:lo=300:frac=0.01 -fps_mode passthrough -f null -", out cnt);
+                var fm = System.Text.RegularExpressions.Regex.Matches(cnt, @"frame=\s*(\d+)");
+                int real = fm.Count > 0 ? int.Parse(fm[fm.Count - 1].Groups[1].Value) / 2 : 0;
+                check("fast recording, moving, with mic", probe2.Contains(want + " tbr") && probe2.Contains(scrb.Width + "x" + scrb.Height) && real >= (ScreenRecorder.LastGrabber == "gfx" ? want * 3 / 4 : 20),
+                      ScreenRecorder.LastGrabber + "  screen " + hz + " Hz  real pictures/s " + real + "/" + want + "  audio=" + probe2.Contains("Audio:"));
+                check("frames for the screen", ScreenRecorder.FramesFor(320, 240) == 240 && ScreenRecorder.FramesFor(60, 59) == 60 && ScreenRecorder.FramesFor(60, 240) == 60 && ScreenRecorder.FramesFor(120, 0) == 120, "");
+                check("mic offset", ScreenRecorder.MicOffset(10, 10.25) == "-itsoffset 0.250 " && ScreenRecorder.MicOffset(10.5, 10) == "-ss 0.500 " && ScreenRecorder.MicOffset(0, 10) == "-itsoffset 0.000 ", "");
+                check("drag to the edge", ScreenPicker.SnapToScreen(new Rectangle(0, 0, 1919, 1079), new Rectangle(0, 0, 1920, 1080)) == new Rectangle(0, 0, 1920, 1080) &&
+                      ScreenPicker.SnapToScreen(new Rectangle(100, 100, 400, 260), new Rectangle(0, 0, 1920, 1080)) == new Rectangle(100, 100, 400, 260), "");
+
+                // 11. the recording & shortcuts window
+                foreach (var lang in new[] { "ar", "en" })
+                {
+                    Settings.Lang = lang;
+                    var ssf = new ScreenSettingsForm();
+                    ssf.Show(); Application.DoEvents();
+                    using (var b = new Bitmap(ssf.Width, ssf.Height)) { ssf.DrawToBitmap(b, new Rectangle(0, 0, ssf.Width, ssf.Height)); b.Save(Path.Combine(od, "screen-settings-" + lang + ".png"), ImageFormat.Png); }
+                    ssf.Close();
+                }
+                Settings.Load();
+
+                Console.WriteLine("PASS " + ok + "  FAIL " + bad);
+                return bad == 0 ? 0 : 1;
             }
             if (args[0] == "--pptx") // --pptx <pdf>: PDF → PowerPoint
             {

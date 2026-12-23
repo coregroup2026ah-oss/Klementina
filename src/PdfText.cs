@@ -321,7 +321,11 @@ namespace Klementina
                 Glyph last = null;
                 foreach (var g in solid)
                 {
-                    if (last != null && g.X - (last.X + last.W) > Math.Max(l.Size * 1.5, 8)) { pieces.Add(cur); cur = new Line { Y = l.Y, Size = l.Size }; }
+                    double gap = last == null ? 0 : g.X - (last.X + last.W);
+                    // a gap of about a letter's height where the look changes (a bold badge "1ز" and the text after it)
+                    // is a separate item too, so the text keeps its own start instead of closing up on the badge
+                    bool looks = last != null && (last.Bold != g.Bold || last.Color != g.Color || Math.Abs(last.Size - g.Size) > 0.6);
+                    if (last != null && (gap > Math.Max(l.Size * 1.5, 8) || (looks && gap > Math.Max(l.Size * 0.9, 6)))) { pieces.Add(cur); cur = new Line { Y = l.Y, Size = l.Size }; }
                     cur.Glyphs.Add(g);
                     last = g;
                 }

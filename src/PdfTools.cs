@@ -120,6 +120,41 @@ namespace Klementina
             return dest;
         }
 
+        /// qpdf with its arguments in a file, one per line: passwords with spaces or quotes need no escaping, and they
+        /// never appear on a command line other programs can read.
+        static void QpdfArgs(IEnumerable<string> args, string expectedOutput)
+        {
+            string tmp = Ops.TempDir();
+            try
+            {
+                string file = Path.Combine(tmp, "args.txt");
+                File.WriteAllLines(file, args, new UTF8Encoding(false));
+                Qpdf("@" + Ops.Q(file), expectedOutput);
+            }
+            finally { Ops.TryDelete(tmp); }
+        }
+
+        /// A copy that asks for the password to open (AES-256).
+        public static string Lock(string src, string password)
+        {
+            string dest = Ops.Out(src, "pdf", "locked");
+            QpdfArgs(new[] { src, "--encrypt", "--user-password=" + password, "--owner-password=" + password, "--bits=256", "--", dest }, dest);
+            return dest;
+        }
+
+        /// A copy without the password (the right password has to be given once).
+        public static string Unlock(string src, string password)
+        {
+            string dest = Ops.Out(src, "pdf", "unlocked");
+            try { QpdfArgs(new[] { "--password=" + password, "--decrypt", src, dest }, dest); }
+            catch (Exception ex)
+            {
+                if (ex.Message.IndexOf("password", StringComparison.OrdinalIgnoreCase) >= 0) throw new Exception(S.T("wrong_password"));
+                throw;
+            }
+            return dest;
+        }
+
         public static string StripInfo(string src)
         {
             string dest = Ops.Out(src, "pdf", "clean");

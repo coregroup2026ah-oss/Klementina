@@ -581,6 +581,22 @@ namespace Klementina
             }
         }
 
+        /// All the text of a picture as plain lines, for copying: words grouped by line (the reader gives every word of a
+        /// line the same box height), lines top to bottom, and the words of an Arabic line right to left.
+        public static string OcrText(string imageFile)
+        {
+            var words = OcrImageWords(imageFile);
+            var lines = words.GroupBy(w => new { w.Box.Y, w.Box.Height }).OrderBy(g => g.Key.Y);
+            var sb = new StringBuilder();
+            foreach (var line in lines)
+            {
+                bool arabic = line.Any(w => w.Text.Any(ch => ch >= 0x0600 && ch <= 0x06FF));
+                var ordered = arabic ? line.OrderByDescending(w => w.Box.X) : line.OrderBy(w => w.Box.X);
+                sb.AppendLine(string.Join(" ", ordered.Select(w => w.Text)));
+            }
+            return sb.ToString().TrimEnd();
+        }
+
         /// A Latin word inside an Arabic line: the English reader's reading of the same spot is more reliable
         /// (the Arabic reader confuses l/I, O/0 in Latin text).
         static string LatinFromEnglish(OcrWord w, OcrResult en)

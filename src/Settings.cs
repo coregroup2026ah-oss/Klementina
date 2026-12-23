@@ -28,8 +28,23 @@ namespace Klementina
         }
         public static bool DragEnabled = true;
         public static bool HotkeyEnabled = true;
-        public static string HotkeyLetter = "Z";
-        public static readonly string[] HotkeyLetters = { "Z", "Q", "W", "A", "S", "X", "K" };
+        // shortcuts, as "Ctrl+Alt+Z" (empty: none); the user records any combination in Settings
+        public const string DefWheel = "Ctrl+Alt+Z", DefShot = "Ctrl+Alt+S", DefRecord = "Ctrl+Alt+R", DefText = "Ctrl+Alt+T";
+        public static string HotkeyWheel = DefWheel, HotkeyShot = DefShot, HotkeyRecord = DefRecord, HotkeyText = DefText;
+        /// The key of the wheel shortcut ("Z"), for texts and the second wheel shortcut Alt+Shift+key.
+        public static string HotkeyLetter { get { int i = HotkeyWheel.LastIndexOf('+'); return i >= 0 ? HotkeyWheel.Substring(i + 1) : HotkeyWheel; } }
+        public static bool ScreenKeys = true, RecordMic = true, CheckUpdates = true;
+        public static DateTime LastUpdateCheck = DateTime.MinValue;
+        // screen recording
+        public static readonly int[] RecordFpsChoices = { 15, 30, 60, 120, 144, 165, 240, 320 };
+        public static readonly int[] RecordHeights = { 0, 1440, 1080, 720 };     // 0: the screen's own size, up to 4K
+        public static int RecordHeight = 0;
+        public static string RecordMicName = "";                                // empty: the Windows default microphone
+        public static string ShotDir = "", VideoDir = "";                       // empty: Pictures\Klementina, Videos\Klementina
+        public static readonly string[] RecordQualities = { "high", "medium", "small" };
+        public static int RecordFps = 30;
+        public static string RecordQuality = "medium";
+        public static bool RecordCursor = true, RecordHalo = false, RecordClicks = false;
         public static string KeyConvert = "shift", KeyTools = "ctrl", KeyActions = "alt";
         public static int JpegQuality = 85;
         public static string FfmpegPath = "";
@@ -53,13 +68,33 @@ namespace Klementina
                 if (d.TryGetValue("lang", out v)) Lang = S.IsLanguage(v) ? v : "ar";
                 if (d.TryGetValue("drag", out v)) DragEnabled = v == "1";
                 if (d.TryGetValue("hotkey", out v)) HotkeyEnabled = v == "1";
-                if (d.TryGetValue("hotkey_letter", out v) && System.Array.IndexOf(HotkeyLetters, v) >= 0) HotkeyLetter = v;
+                if (d.TryGetValue("hotkey_letter", out v) && v.Length == 1 && char.IsLetter(v[0])) HotkeyWheel = "Ctrl+Alt+" + v.ToUpperInvariant();   // before 1.4
+                if (d.TryGetValue("hk_wheel", out v) && Hotkey.Valid(v)) HotkeyWheel = v;
+                if (d.TryGetValue("hk_shot", out v) && Hotkey.Valid(v)) HotkeyShot = v;
+                if (d.TryGetValue("hk_record", out v) && Hotkey.Valid(v)) HotkeyRecord = v;
+                if (d.TryGetValue("hk_text", out v) && Hotkey.Valid(v)) HotkeyText = v;
+                int rh;
+                if (d.TryGetValue("rec_height", out v) && int.TryParse(v, out rh) && System.Array.IndexOf(RecordHeights, rh) >= 0) RecordHeight = rh;
+                if (d.TryGetValue("rec_mic_name", out v)) RecordMicName = v;
+                if (d.TryGetValue("shot_dir", out v)) ShotDir = v;
+                if (d.TryGetValue("video_dir", out v)) VideoDir = v;
                 if (d.TryGetValue("key_convert", out v)) KeyConvert = v;
                 if (d.TryGetValue("key_tools", out v)) KeyTools = v;
                 if (d.TryGetValue("key_actions", out v)) KeyActions = v;
                 if (d.TryGetValue("jpeg_quality", out v)) { int q; if (int.TryParse(v, out q)) JpegQuality = Math.Max(30, Math.Min(100, q)); }
                 if (d.TryGetValue("ffmpeg", out v)) FfmpegPath = v;
                 if (d.TryGetValue("first_run", out v)) FirstRun = v == "1";
+                if (d.TryGetValue("screen_keys", out v)) ScreenKeys = v == "1";
+                if (d.TryGetValue("record_mic", out v)) RecordMic = v == "1";
+                if (d.TryGetValue("check_updates", out v)) CheckUpdates = v == "1";
+                int fps;
+                if (d.TryGetValue("rec_fps", out v) && int.TryParse(v, out fps) && System.Array.IndexOf(RecordFpsChoices, fps) >= 0) RecordFps = fps;
+                if (d.TryGetValue("rec_quality", out v) && System.Array.IndexOf(RecordQualities, v) >= 0) RecordQuality = v;
+                if (d.TryGetValue("rec_cursor", out v)) RecordCursor = v == "1";
+                if (d.TryGetValue("rec_halo", out v)) RecordHalo = v == "1";
+                if (d.TryGetValue("rec_clicks", out v)) RecordClicks = v == "1";
+                long ticks;
+                if (d.TryGetValue("last_update_check", out v) && long.TryParse(v, out ticks)) LastUpdateCheck = new DateTime(ticks, DateTimeKind.Utc);
             }
             catch { }
         }
@@ -73,13 +108,29 @@ namespace Klementina
                     "lang=" + Lang,
                     "drag=" + (DragEnabled ? "1" : "0"),
                     "hotkey=" + (HotkeyEnabled ? "1" : "0"),
-                    "hotkey_letter=" + HotkeyLetter,
+                    "hk_wheel=" + HotkeyWheel,
+                    "hk_shot=" + HotkeyShot,
+                    "hk_record=" + HotkeyRecord,
+                    "hk_text=" + HotkeyText,
+                    "rec_height=" + RecordHeight,
+                    "rec_mic_name=" + RecordMicName,
+                    "shot_dir=" + ShotDir,
+                    "video_dir=" + VideoDir,
                     "key_convert=" + KeyConvert,
                     "key_tools=" + KeyTools,
                     "key_actions=" + KeyActions,
                     "jpeg_quality=" + JpegQuality,
                     "ffmpeg=" + FfmpegPath,
                     "first_run=" + (FirstRun ? "1" : "0"),
+                    "screen_keys=" + (ScreenKeys ? "1" : "0"),
+                    "record_mic=" + (RecordMic ? "1" : "0"),
+                    "check_updates=" + (CheckUpdates ? "1" : "0"),
+                    "rec_fps=" + RecordFps,
+                    "rec_quality=" + RecordQuality,
+                    "rec_cursor=" + (RecordCursor ? "1" : "0"),
+                    "rec_halo=" + (RecordHalo ? "1" : "0"),
+                    "rec_clicks=" + (RecordClicks ? "1" : "0"),
+                    "last_update_check=" + LastUpdateCheck.Ticks,
                 });
             }
             catch { }

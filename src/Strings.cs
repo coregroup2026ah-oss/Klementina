@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 
 namespace Klementina
@@ -196,7 +196,6 @@ namespace Klementina
             { "already_small", new[] { "الملف مضغوط أصلاً — لم يُنشأ ملف جديد", "Already as small as it gets — no new file" } },
             { "copied",new[] { "نُسخ إلى الحافظة", "Copied to clipboard" } },
             { "hash_copied", new[] { "نُسخت بصمة SHA-256 إلى الحافظة", "SHA-256 copied to clipboard" } },
-            { "hotkey_taken", new[] { "الاختصار ‪Ctrl+Alt+§HK§‬ مستخدم من برنامج آخر، فلن يعمل من لوحة المفاتيح. السحب مع Shift يعمل كالمعتاد.", "Ctrl+Alt+§HK§ is used by another program, so the keyboard shortcut won't work. Dragging with Shift still works." } },
             { "select_first", new[] { "حدد ملفاً في مستكشف الملفات أولاً، ثم اضغط ‪Ctrl+Alt+§HK§‬", "Select a file in File Explorer first, then press Ctrl+Alt+§HK§" } },
             { "pick_dest", new[] { "اختر المجلد", "Choose a folder" } },
             { "trim_title", new[] { "قص المدة", "Trim" } },
@@ -234,8 +233,30 @@ namespace Klementina
             { "sec_general", new[] { "عام", "General" } },
             { "sec_keyboard", new[] { "لوحة المفاتيح", "Keyboard" } },
             { "sec_output", new[] { "الملفات الناتجة", "Output" } },
+            { "screenshot", new[] { "لقطة شاشة", "Screenshot" } },
+            { "screen_record", new[] { "تسجيل الشاشة", "Screen recording" } },
+            { "stop_record", new[] { "إيقاف التسجيل", "Stop recording" } },
+            { "screen_text", new[] { "نسخ النص من الشاشة", "Copy text from screen" } },
+            { "pick_hint", new[] { "اسحب لتحديد منطقة · انقر على نافذة · Space للشاشة كاملة · Esc للإلغاء", "Drag to select an area · click a window · Space for the whole screen · Esc to cancel" } },
+            { "pick_hint_record", new[] { "اختر ما تريد تسجيله: اسحب منطقة · انقر على نافذة · Space للشاشة كاملة · Esc للإلغاء", "Choose what to record: drag an area · click a window · Space for the whole screen · Esc to cancel" } },
+            { "shot_saved", new[] { "حُفظت ونُسخت. انقر هنا للرسم أو الكتابة عليها.", "Saved and copied. Click here to draw or write on it." } },
+            { "text_copied", new[] { "نُسخ النص", "Text copied" } },
+            { "no_text_found", new[] { "لم يُعثر على نص في هذه المنطقة", "No text found in that area" } },
+            { "no_mic", new[] { "لا يوجد ميكروفون متاح: التسجيل بدون صوت", "No microphone available: recording without sound" } },
+            { "drop_file_here", new[] { "أفلت ملفاً هنا", "Drop a file here" } },
+            { "sec_screen", new[] { "الشاشة والتحديثات", "Screen & updates" } },
+            { "set_screen_keys", new[] { "اختصارات الشاشة (‪Ctrl+Alt+S / R / T‬)", "Screen shortcuts (Ctrl+Alt+S / R / T)" } },
+            { "set_mic", new[] { "تسجيل صوت الميكروفون مع الشاشة", "Record the microphone with the screen" } },
+            { "set_updates", new[] { "نبّهني عند صدور إصدار جديد (فحص أسبوعي على GitHub)", "Tell me when a new version is out (checks GitHub weekly)" } },
+            { "update_title", new[] { "تحديث كلمنتينة", "Klementina update" } },
+            { "update_available", new[] { "صدر الإصدار {0}. انقر هنا لتنزيله.", "Version {0} is out. Click here to download it." } },
+            { "lock_pdf", new[] { "قفل بكلمة سر", "Lock with password" } },
+            { "unlock_pdf", new[] { "إزالة كلمة السر", "Remove password" } },
+            { "password", new[] { "كلمة السر", "Password" } },
+            { "password_again", new[] { "أعد كتابة كلمة السر", "Repeat the password" } },
+            { "password_mismatch", new[] { "كلمتا السر غير متطابقتين.", "The two passwords don't match." } },
+            { "wrong_password", new[] { "كلمة السر غير صحيحة", "Wrong password" } },
             { "set_save", new[] { "حفظ", "Save" } },
-            { "set_hotkey_letter", new[] { "حرف الاختصار مع Ctrl+Alt", "Shortcut letter with Ctrl+Alt" } },
             { "set_cancel", new[] { "إلغاء", "Cancel" } },
             { "app_name", new[] { "كلمنتينة", "Klementina" } },
             { "tagline", new[] { "حوّل ملفاتك بلمسة وأنت تسحبها", "Convert files right where you drag them" } },
@@ -244,6 +265,36 @@ namespace Klementina
             { "set_dup_keys", new[] { "يجب أن يكون لكل عجلة مفتاح مختلف.", "Each wheel needs a different key." } },
             { "found", new[] { "موجود", "found" } },
             { "missing", new[] { "غير موجود", "not found" } },
+
+            { "rec_quality", new[] { "جودة الفيديو", "Video quality" } },
+            { "rec_q_high", new[] { "عالية (ملف أكبر)", "High (bigger file)" } },
+            { "rec_q_medium", new[] { "متوسطة", "Medium" } },
+            { "rec_q_small", new[] { "ملف أصغر", "Small file" } },
+            { "rec_fps", new[] { "الإطارات في الثانية", "Frames per second" } },
+            { "rec_cursor", new[] { "إظهار مؤشر الماوس", "Show the mouse pointer" } },
+            { "rec_halo", new[] { "دائرة صفراء حول الماوس", "Yellow circle around the pointer" } },
+            { "rec_clicks", new[] { "إظهار النقرات", "Show clicks" } },
+            { "rec_res", new[] { "حجم الفيديو", "Video size" } },
+            { "rec_res_screen", new[] { "حجم الشاشة (حتى 4K)", "Screen size (up to 4K)" } },
+
+            { "set_screen_more", new[] { "التسجيل والاختصارات…", "Recording & shortcuts…" } },
+            { "scr_title", new[] { "التسجيل والاختصارات", "Recording & shortcuts" } },
+            { "scr_sub", new[] { "الاختصارات، المايكروفون، حجم الفيديو وأماكن الحفظ", "Shortcuts, microphone, video size and save folders" } },
+            { "scr_shortcuts", new[] { "الاختصارات", "Shortcuts" } },
+            { "scr_recording", new[] { "التسجيل", "Recording" } },
+            { "scr_mic", new[] { "المايكروفون", "Microphone" } },
+            { "mic_default", new[] { "الافتراضي في ويندوز", "Windows default" } },
+            { "scr_folders", new[] { "أماكن الحفظ", "Save folders" } },
+            { "dir_shots", new[] { "لقطات الشاشة", "Screenshots" } },
+            { "dir_videos", new[] { "الفيديوهات", "Videos" } },
+            { "hk_wheel", new[] { "عجلة كلمنتينة", "Klementina wheel" } },
+            { "hk_none", new[] { "بدون", "None" } },
+            { "hk_press", new[] { "اضغط الاختصار…", "Press the keys…" } },
+            { "hk_need_mod", new[] { "أضف Ctrl أو Alt", "Add Ctrl or Alt" } },
+            { "hk_default", new[] { "الافتراضي", "Default" } },
+            { "hk_hint", new[] { "انقر على المربع واضغط الاختصار الذي تريده. Backspace يلغيه، وزر ↺ يعيده للافتراضي.", "Click a box and press the shortcut you want. Backspace clears it; ↺ puts back the default." } },
+            { "hk_dup", new[] { "هذا الاختصار مستخدم مرتين:", "This shortcut is used twice:" } },
+            { "hk_taken", new[] { "هذه الاختصارات يستخدمها برنامج آخر فلن تعمل: {0}. غيّرها من الإعدادات ← التسجيل والاختصارات.", "Another program already uses {0}, so it won't work. Change it in Settings → Recording & shortcuts." } },
 
             { "help_title", new[] { "طريقة الاستخدام", "How to use" } },
             { "help_body", new[] {
@@ -265,6 +316,9 @@ namespace Klementina
                 "Tap another key while dragging to switch wheels.\n\n" +
                 "Keyboard: select a file in File Explorer and press Ctrl+Alt+§HK§, then use the arrow keys to choose, Enter to apply, Tab to switch wheels and Esc to cancel.\n\n" +
                 "Results are always saved as a new copy next to the original, and everything is processed on your PC — nothing is uploaded." } },
+            { "help_more", new[] {
+                "الشاشة (بدون أي ملف):\n      ‪Ctrl+Alt+S‬  ←  لقطة شاشة (تُنسخ وتُحفظ في مجلد الصور)\n      ‪Ctrl+Alt+R‬  ←  تسجيل الشاشة مع المايك، واضغطه مرة ثانية للإيقاف\n      ‪Ctrl+Alt+T‬  ←  نسخ النص من أي جزء من الشاشة\nاسحب لتحديد جزء، أو انقر على نافذة، أو اضغط المسافة للشاشة كاملة. يصل التسجيل إلى 320 إطاراً في الثانية وبدقة الشاشة حتى 4K.\n\nاضغط ‪Ctrl+Alt+§HK§‬ أو ‪Alt+Shift+§HK§‬ دون تحديد ملف، فتظهر عجلة فيها أدوات الشاشة والإعدادات. اسحب أي ملف إلى منتصفها لترى خياراته.\n\nمن الإعدادات ← «التسجيل والاختصارات» تختار أي اختصار تريده، والمايكروفون، وحجم الفيديو، ومكان حفظ اللقطات والفيديوهات. وتصل للإعدادات أيضاً من عجلة الإجراءات أو من زر الإعدادات هنا.\n\nلقفل ملف PDF بكلمة سر أو إزالتها: افتح عجلة الأدوات على الملف.",
+                "Screen (no file needed):\n      Ctrl+Alt+S  →  Screenshot (copied and saved to Pictures)\n      Ctrl+Alt+R  →  Record the screen with the microphone; press again to stop\n      Ctrl+Alt+T  →  Copy text from any part of the screen\nDrag to pick an area, click a window, or press Space for the whole screen. Recordings go up to 320 frames per second, at the screen's own size up to 4K.\n\nPress Ctrl+Alt+§HK§ (or Alt+Shift+§HK§) with no file selected to open a wheel with the screen tools and Settings. Drag any file onto its middle to see its options.\n\nIn Settings → Recording & shortcuts you pick any shortcut you like, the microphone, the video size and where screenshots and videos are saved. Settings also opens from the Actions wheel and from the Settings button here.\n\nTo lock a PDF with a password or remove one, open the Tools wheel on the file." } },
             { "help_close", new[] { "فهمت", "Got it" } },
         };
 
@@ -340,7 +394,31 @@ namespace Klementina
 
         public static string T(string key)
         {
-            return (TryT(key) ?? key).Replace("§HK§", Settings.HotkeyLetter);
+            return WithKeys(TryT(key) ?? key);
+        }
+
+        /// The texts name the default shortcuts; put in the ones the user chose (through tokens, so a new shortcut
+        /// that looks like an old default isn't replaced twice).
+        static string WithKeys(string t)
+        {
+            if (t.IndexOf("Ctrl+Alt+", System.StringComparison.Ordinal) < 0 && t.IndexOf("§HK§", System.StringComparison.Ordinal) < 0) return t;
+            t = t.Replace("Ctrl+Alt+S / R / T", "§K3§").Replace("Ctrl+Alt+§HK§", "§KW§").Replace("Alt+Shift+§HK§", "§KA§")
+                 .Replace("Ctrl+Alt+S", "§KS§").Replace("Ctrl+Alt+R", "§KR§").Replace("Ctrl+Alt+T", "§KT§");
+            System.Func<string, string> show = k => k.Length > 0 ? k : "—";
+            return t.Replace("§K3§", Three(show(Settings.HotkeyShot), show(Settings.HotkeyRecord), show(Settings.HotkeyText)))
+                    .Replace("§KW§", show(Settings.HotkeyWheel)).Replace("§KA§", "Alt+Shift+" + Settings.HotkeyLetter)
+                    .Replace("§KS§", show(Settings.HotkeyShot)).Replace("§KR§", show(Settings.HotkeyRecord)).Replace("§KT§", show(Settings.HotkeyText))
+                    .Replace("§HK§", Settings.HotkeyLetter);
+        }
+
+        /// "Ctrl+Alt+S / R / T" when the three share their modifiers, else each one in full.
+        static string Three(string a, string b, string c)
+        {
+            int i = a.LastIndexOf('+');
+            string pre = i > 0 ? a.Substring(0, i + 1) : null;
+            if (pre != null && b.StartsWith(pre) && c.StartsWith(pre) && b.IndexOf('+', pre.Length) < 0 && c.IndexOf('+', pre.Length) < 0)
+                return a + " / " + b.Substring(pre.Length) + " / " + c.Substring(pre.Length);
+            return a + " / " + b + " / " + c;
         }
 
         public static string F(string key, params object[] args)

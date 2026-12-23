@@ -150,7 +150,7 @@ namespace Klementina
             { "frame", "لقطة" }, { "normalized", "موحد" }, { "mono", "أحادي" }, { "pages", "صفحات" },
             { "slides", "شرائح" }, { "parts", "أجزاء" }, { "collage", "كولاج" },
             { "bleeped", "مطنن" }, { "channels", "قنوات" }, { "cropped", "مقصوص الأبعاد" }, { "tagged", "معدل البيانات" },
-            { "page", "صفحة" }, { "part", "جزء" }, { "Archive", "ملفات" },
+            { "page", "صفحة" }, { "locked", "مقفل" }, { "unlocked", "بدون كلمة سر" }, { "part", "جزء" }, { "Archive", "ملفات" },
             { "edited", "معدل" }, { "annotated", "مع رسم" }, { "redacted", "مخفي" }, { "bg", "بخلفية" }, { "organized", "مرتب" },
         };
 

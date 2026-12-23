@@ -16,6 +16,7 @@ namespace Klementina
         public string Message;
         public string ClipboardText;
         public string Link; // opened when the notification is clicked
+        public Action Click; // or this runs when it is clicked
         public bool Quiet;
     }
 
@@ -76,7 +77,7 @@ namespace Klementina
         public static List<OpItem> Build(WheelKind kind, List<string> files)
         {
             var list = new List<OpItem>();
-            if (files == null || files.Count == 0) return list;
+            if (files == null || files.Count == 0) { AddScreenTools(list); return list; }
             var cats = files.Select(CatOf).Distinct().ToList();
             Cat c = cats.Count == 1 ? cats[0] : Cat.Other;
             var exts = files.Select(f => Norm(Ext(f))).Distinct().ToList();
@@ -187,6 +188,23 @@ namespace Klementina
             }
         }
 
+        /// Opened with no file (Ctrl+Alt+Z with nothing selected): what works on the screen itself.
+        static void AddScreenTools(List<OpItem> l)
+        {
+            l.Add(Tool("screenshot", Glyphs.Camera, ScreenTools.Screenshot, ui: true));
+            l.Add(Tool(ScreenTools.Recording ? "stop_record" : "screen_record", Glyphs.Record, ScreenTools.ToggleRecording, "ffmpeg", ui: true));
+            l.Add(Tool("screen_text", Glyphs.Text, ScreenTools.CopyText, ui: true));
+            l.Add(SettingsItem());
+        }
+
+        /// Opens Klementina's settings (set by the app at start; the tray icon is often hidden in the overflow).
+        public static Action OpenSettings;
+
+        static OpItem SettingsItem()
+        {
+            return Tool("tray_settings", Glyphs.Settings, f => { if (OpenSettings != null) OpenSettings(); return new OpResult { Quiet = true }; }, ui: true);
+        }
+
         // ---------------- Tools ----------------
 
         static OpItem Tool(string key, string glyph, Func<List<string>, OpResult> run, string need = null, bool slow = false, bool ui = false)
@@ -214,6 +232,8 @@ namespace Klementina
                     if (single) l.Add(Tool("extract_pages", Glyphs.Pages, Ui.ExtractPages, "qpdf", ui: true));
                     l.Add(PerFile("rotate", Glyphs.Rotate, PdfTools.Rotate, "qpdf", true));
                     l.Add(PerFile("strip", Glyphs.Strip, PdfTools.StripInfo, "qpdf", true));
+                    l.Add(Tool("lock_pdf", Glyphs.Lock, Ui.LockPdf, "qpdf", ui: true));
+                    l.Add(Tool("unlock_pdf", Glyphs.Unlock, Ui.UnlockPdf, "qpdf", ui: true));
                     break;
                 case Cat.Image:
                     l.Add(Tool("compress", Glyphs.Compress, Ui.Compress, ui: true));
@@ -285,6 +305,7 @@ namespace Klementina
             if (files.All(File.Exists)) l.Add(Tool("share", Glyphs.Share, ShareOps.Share, ui: true));
             l.Add(Tool("reveal", Glyphs.Folder, Ui.Reveal, ui: true));
             if (single && c != Cat.Folder) l.Add(Tool("open_with", Glyphs.OpenWith, Ui.OpenWith, ui: true));
+            l.Add(SettingsItem());
         }
     }
 
@@ -298,6 +319,7 @@ namespace Klementina
             Hash = "", Info = "", Link = "", MoveTo = "", CopyTo = "",
             Terminal = "", Pin = "", Folder = "", OpenWith = "",
             Target = "", Merge = "", Split = "", Pages = "", Speed = "", Collage = "",
-            Qr = "", Share = "", Tune = "", Crop = "", Redact = "", Bleep = "";
+            Qr = "", Share = "", Tune = "", Crop = "", Redact = "", Bleep = "",
+            Camera = "\uE722", Record = "\uE714", Text = "\uE8C1", Lock = "\uE72E", Unlock = "\uE785", Settings = "\uE713";
     }
 }

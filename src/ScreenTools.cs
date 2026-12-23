@@ -1,0 +1,906 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Klementina
+{
+    /// Screen tools that need no file: a screenshot, copying the text in part of the screen, and recording the screen.
+    static class ScreenTools
+    {
+        /// Where screenshots or recordings go: the folder chosen in Settings, else Pictures\Klementina or
+        /// Videos\Klementina (also when the chosen one can't be used, e.g. a drive that's gone).
+        static string Folder(Environment.SpecialFolder root)
+        {
+            string chosen = root == Environment.SpecialFolder.MyPictures ? Settings.ShotDir : Settings.VideoDir;
+            if (!string.IsNullOrEmpty(chosen))
+            {
+                try { Directory.CreateDirectory(chosen); return chosen; } catch { }
+            }
+            string d = DefaultFolder(root);
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        public static string DefaultFolder(Environment.SpecialFolder root) { return Path.Combine(Environment.GetFolderPath(root), "Klementina"); }
+
+        static string Stamp() { return DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"); }
+
+        /// Lets the user pick part of the screen; null when cancelled. The screen is frozen first, so menus and
+        /// tooltips stay on the picture.
+        static ScreenPicker.Result Pick(bool forRecording)
+        {
+            Thread.Sleep(150);              // let the wheel or menu that started this disappear from the screen
+            Application.DoEvents();
+            using (var picker = new ScreenPicker(forRecording))
+            {
+                picker.ShowDialog();
+                return picker.Picked;
+            }
+        }
+
+        // ---------------- screenshot ----------------
+
+        public static OpResult Screenshot(List<string> unused)
+        {
+            var pick = Pick(false);
+            if (pick == null) return new OpResult { Quiet = true };
+            string dest = Path.Combine(Folder(Environment.SpecialFolder.MyPictures), S.T("screenshot") + " " + Stamp() + ".png");
+            using (var shot = pick.Frozen.Clone(pick.ImageRect, PixelFormat.Format32bppArgb))
+            {
+                shot.Save(dest, ImageFormat.Png);
+                try { Clipboard.SetImage(shot); } catch { }
+            }
+            pick.Frozen.Dispose();
+            string file = dest;
+            return new OpResult
+            {
+                Outputs = { dest },
+                Message = S.T("shot_saved"),
+                Click = () => { try { new MarkupEditor(file, false).Show(); } catch { Ui.RevealPath(file); } },
+            };
+        }
+
+        // ---------------- text from the screen ----------------
+
+        public static OpResult CopyText(List<string> unused)
+        {
+            var pick = Pick(false);
+            if (pick == null) return new OpResult { Quiet = true };
+            string tmp = Ops.TempDir();
+            string png = Path.Combine(tmp, "area.png");
+            using (var area = pick.Frozen.Clone(pick.ImageRect, PixelFormat.Format32bppArgb))
+            {
+                // screen text is small for the reader: twice the size reads far better (Arabic dots especially)
+                int k = Math.Max(area.Width, area.Height) < 2500 ? 2 : 1;
+                using (var big = new Bitmap(area.Width * k, area.Height * k))
+                {
+                    using (var g = Graphics.FromImage(big))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(area, 0, 0, big.Width, big.Height);
+                    }
+                    big.Save(png, ImageFormat.Png);
+                }
+            }
+            pick.Frozen.Dispose();
+            Program.RunWorker(() =>
+            {
+                try
+                {
+                    string text = PdfOps.OcrText(png);
+                    if (string.IsNullOrWhiteSpace(text)) return new OpResult { Errors = { S.T("no_text_found") } };
+                    string preview = text.Replace("\r", "").Replace('\n', ' ');
+                    if (preview.Length > 90) preview = preview.Substring(0, 90) + "…";
+                    return new OpResult { ClipboardText = text, Message = S.T("text_copied") + "\n" + preview };
+                }
+                finally { Ops.TryDelete(tmp); }
+            }, false);
+            return new OpResult { Quiet = true };
+        }
+
+        // ---------------- recording ----------------
+
+        public static ScreenRecorder Recorder;
+
+        public static bool Recording { get { return Recorder != null; } }
+
+        /// Starts a recording of a picked area, or stops the one running.
+        public static OpResult ToggleRecording(List<string> unused)
+        {
+            if (Recorder != null) { Recorder.Stop(); return new OpResult { Quiet = true }; }
+            if (Engines.Ffmpeg == null) throw new Exception(S.T("need_ffmpeg"));
+            var pick = Pick(true);
+            if (pick == null) return new OpResult { Quiet = true };
+            pick.Frozen.Dispose();
+            string dest = Path.Combine(Folder(Environment.SpecialFolder.MyVideos), S.T("screen_record") + " " + Stamp() + ".mp4");
+            Recorder = new ScreenRecorder(pick.ScreenRect, dest);
+            Recorder.Finished += () => Recorder = null;
+            Recorder.Start();
+            return new OpResult { Quiet = true };
+        }
+    }
+
+    /// Full-screen overlay over a frozen picture of the screen: drag for an area, click for a window, Space or Enter
+    /// for the whole screen under the pointer, Esc to cancel.
+    class ScreenPicker : Form
+    {
+        public class Result
+        {
+            public Bitmap Frozen;          // the whole virtual screen at the moment the picker opened
+            public Rectangle ImageRect;    // the pick inside Frozen
+            public Rectangle ScreenRect;   // the pick in screen coordinates
+        }
+
+        public Result Picked;
+        readonly Bitmap frozen;
+        readonly Rectangle virt;
+        readonly List<Rectangle> windows;   // top-level windows, front to back, in screen coordinates
+        readonly bool forRecording;
+        Point down; bool dragging, pressed;
+        Rectangle sel, hoverWin;
+        static readonly Font HintFont = new Font("Segoe UI Semibold", 11f), SizeFont = new Font("Segoe UI", 9f);
+
+        public ScreenPicker(bool forRecording)
+        {
+            this.forRecording = forRecording;
+            virt = SystemInformation.VirtualScreen;
+            frozen = new Bitmap(virt.Width, virt.Height, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(frozen)) g.CopyFromScreen(virt.X, virt.Y, 0, 0, virt.Size, CopyPixelOperation.SourceCopy);
+            windows = ScreenWindows.TopLevel();
+
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = virt;
+            TopMost = true;
+            ShowInTaskbar = false;
+            KeyPreview = true;
+            Cursor = Cursors.Cross;
+            DoubleBuffered = true;
+            Shown += (s, e) => { Bounds = virt; Ui.ForceForeground(Handle); Activate(); };
+        }
+
+        Point ToScreen(Point client) { return new Point(client.X + virt.X, client.Y + virt.Y); }
+        Rectangle ToClient(Rectangle screen) { return new Rectangle(screen.X - virt.X, screen.Y - virt.Y, screen.Width, screen.Height); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right) { Close(); return; }
+            if (e.Button != MouseButtons.Left) return;
+            pressed = true; dragging = false; down = e.Location;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (pressed && !dragging && (Math.Abs(e.X - down.X) > 4 || Math.Abs(e.Y - down.Y) > 4)) dragging = true;
+            if (dragging)
+                sel = Rectangle.FromLTRB(Math.Min(down.X, e.X), Math.Min(down.Y, e.Y), Math.Max(down.X, e.X), Math.Max(down.Y, e.Y));
+            else
+            {
+                var p = ToScreen(e.Location);
+                var w = windows.FirstOrDefault(r => r.Contains(p));
+                hoverWin = w.IsEmpty ? Rectangle.Empty : ToClient(w);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || !pressed) return;
+            pressed = false;
+            if (dragging) { if (sel.Width >= 8 && sel.Height >= 8) Finish(sel); else { dragging = false; Invalidate(); } }
+            else if (!hoverWin.IsEmpty) Finish(hoverWin);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) Close();
+            else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+                Finish(ToClient(Screen.FromPoint(Cursor.Position).Bounds));
+        }
+
+        /// The pointer stops one pixel before the screen's end, so a drag over the whole screen came out as 1919x1079:
+        /// edges within 3 pixels of the screen's edge are on it.
+        internal static Rectangle SnapToScreen(Rectangle r, Rectangle scr)
+        {
+            int l = Math.Abs(r.Left - scr.Left) <= 3 ? scr.Left : r.Left, t = Math.Abs(r.Top - scr.Top) <= 3 ? scr.Top : r.Top;
+            int rr = Math.Abs(r.Right - scr.Right) <= 3 ? scr.Right : r.Right, b = Math.Abs(r.Bottom - scr.Bottom) <= 3 ? scr.Bottom : r.Bottom;
+            return Rectangle.FromLTRB(l, t, rr, b);
+        }
+
+        void Finish(Rectangle client)
+        {
+            var r = Rectangle.Intersect(client, new Rectangle(0, 0, virt.Width, virt.Height));
+            r = SnapToScreen(r, ToClient(Screen.FromRectangle(new Rectangle(r.X + virt.X, r.Y + virt.Y, r.Width, r.Height)).Bounds));
+            if (forRecording) { r.Width &= ~1; r.Height &= ~1; }    // video encoders need even sizes
+            if (r.Width < 8 || r.Height < 8) return;
+            Picked = new Result { Frozen = frozen, ImageRect = r, ScreenRect = new Rectangle(r.X + virt.X, r.Y + virt.Y, r.Width, r.Height) };
+            Close();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.DrawImageUnscaled(frozen, 0, 0);
+            var focus = dragging ? sel : hoverWin;
+            using (var dim = new Region(new Rectangle(0, 0, Width, Height)))
+            {
+                if (!focus.IsEmpty) dim.Exclude(focus);
+                using (var b = new SolidBrush(Color.FromArgb(120, 0, 0, 0))) g.FillRegion(b, dim);
+            }
+            if (!focus.IsEmpty)
+            {
+                using (var p = new Pen(Theme.Accent, 2)) g.DrawRectangle(p, focus.X, focus.Y, focus.Width - 1, focus.Height - 1);
+                string size = focus.Width + " × " + focus.Height;
+                var sz = TextRenderer.MeasureText(size, SizeFont);
+                int ly = focus.Bottom + 4 + sz.Height + 4 <= Height ? focus.Bottom + 4 : focus.Y - sz.Height - 8;
+                var lr = new Rectangle(focus.X, Math.Max(0, ly), sz.Width + 10, sz.Height + 4);
+                using (var b = new SolidBrush(Color.FromArgb(220, 30, 22, 16))) g.FillRectangle(b, lr);
+                TextRenderer.DrawText(g, size, SizeFont, lr, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+            // the hint, on the screen under the pointer
+            string hint = S.T(forRecording ? "pick_hint_record" : "pick_hint");
+            var scr = ToClient(Screen.FromPoint(Cursor.Position).Bounds);
+            var hs = TextRenderer.MeasureText(hint, HintFont);
+            var hr = new Rectangle(scr.X + (scr.Width - hs.Width - 32) / 2, scr.Y + 24, hs.Width + 32, hs.Height + 18);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Theme.Round(hr, hr.Height / 2f))
+            using (var b = new SolidBrush(Color.FromArgb(235, 30, 22, 16))) g.FillPath(b, path);
+            TextRenderer.DrawText(g, hint, HintFont, hr, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                (S.Rtl ? TextFormatFlags.RightToLeft : 0));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && Picked == null) frozen.Dispose();   // a picked screen goes to the caller
+            base.Dispose(disposing);
+        }
+    }
+
+    /// Visible top-level windows in front-to-back order, with their real frame (without the invisible resize border).
+    static class ScreenWindows
+    {
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn, IntPtr l);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT value, int size);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+
+        public static List<Rectangle> TopLevel()
+        {
+            var list = new List<Rectangle>();
+            uint me = (uint)Process.GetCurrentProcess().Id;
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                uint pid; GetWindowThreadProcessId(h, out pid);
+                if (pid == me) return true;
+                if ((GetWindowLong(h, -20) & 0x80) != 0) return true;           // tool windows (tray popups and the like)
+                int cloaked;
+                if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;   // hidden store apps
+                RECT r;
+                if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) return true;
+                var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                if (rect.Width > 20 && rect.Height > 20) list.Add(rect);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+    }
+
+    /// One screen recording: FFmpeg grabs the area (with the pointer) and the microphone, a small bar shows the time
+    /// and a Stop button, and an outline marks the area. Neither the bar nor the outline is in the video.
+    class ScreenRecorder
+    {
+        public event Action Finished;
+        readonly Rectangle area;
+        readonly string dest, tmpDir, mkv, micFile;
+        Process ff, micProc;
+        double videoStart, micStart;   // when the first picture and the first sound were taken (seconds on the Stopwatch clock)
+        RecordBar bar;
+        RecordOutline outline;
+        CursorHalo halo;
+        readonly StringBuilder log = new StringBuilder();
+        bool stopping, withMic;
+        DateTime started;
+
+        public ScreenRecorder(Rectangle area, string dest)
+        {
+            this.area = area;
+            this.dest = dest;
+            tmpDir = Ops.TempDir();
+            mkv = Path.Combine(tmpDir, "rec.mkv");
+            micFile = Path.Combine(tmpDir, "mic.mkv");
+        }
+
+        public void Start()
+        {
+            string mic = Settings.RecordMic ? Microphone.DshowName(Settings.RecordMicName) : null;
+            // The microphone is recorded by an FFmpeg of its own. In one process FFmpeg holds the pictures back until the
+            // sound catches up, and Windows hands the sound over in half-second pieces: the video froze twice a second.
+            if (mic != null) StartMic(mic);
+            bool ok = false;
+            foreach (var g in Grabbers(area))
+                if (StartFfmpeg(g)) { ok = true; break; }
+            if (!ok) { StopProcess(micProc); Fail(); return; }
+            withMic = micProc != null && !micProc.HasExited;
+            if (Settings.RecordMic && !withMic) Say(S.T("screen_record"), S.T("no_mic"), false);
+            started = DateTime.Now;
+            outline = new RecordOutline(area);
+            outline.Show();
+            bar = new RecordBar(area, () => started, Stop);
+            bar.Show();
+            // the yellow circle and click rings are real windows, so the recording sees them
+            if (Settings.RecordHalo || Settings.RecordClicks)
+            {
+                halo = new CursorHalo(Settings.RecordHalo, Settings.RecordClicks);
+                halo.Show();
+            }
+        }
+
+        static string filters;
+        internal static string LastGrabber = "";     // which grabber the last recording used (for the self-test)
+
+        /// The ways to grab this area, best first:
+        ///   gfx       Windows Graphics Capture with the picture staying on the graphics card up to its encoder: every
+        ///             picture a 240 Hz screen shows. Windows 11 (Windows 10 draws a yellow frame around the screen).
+        ///   ddagrab   Desktop Duplication, about 170 a second; the main screen only, when it's the only one
+        ///   gdigrab   the classic one, about 50 at full screen; any area, also across screens
+        static List<string> Grabbers(Rectangle area)
+        {
+            var list = new List<string>();
+            if (filters == null)
+            {
+                try { Ops.Run(Engines.Ffmpeg, "-hide_banner -filters", out filters); } catch { filters = ""; }
+            }
+            if (filters.Contains("gfxcapture") && WindowsBuild() >= 22000 && Screen.FromRectangle(area).Bounds.Contains(area)) list.Add("gfx");
+            if (filters.Contains("ddagrab") && Screen.AllScreens.Length == 1 && Screen.PrimaryScreen.Bounds.Contains(area)) list.Add("ddagrab");
+            list.Add("gdigrab");
+            return list;
+        }
+
+        static int WindowsBuild()
+        {
+            int build = 0;
+            try { int.TryParse(Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "0") as string, out build); } catch { }
+            return build;
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point p, uint flags);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDC(string driver, string device, string output, IntPtr mode);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int index);
+
+        /// The chosen frames per second, but no more than the screen shows: the extra ones could only be repeats, and
+        /// repeating unevenly (240 pictures into 320 frames) makes movement jerky.
+        internal static int FramesFor(int chosen, int refresh) { return refresh >= 24 && chosen > refresh + 1 ? refresh : chosen; }
+
+        internal static int RefreshRate(Rectangle area)
+        {
+            IntPtr dc = CreateDC(null, Screen.FromRectangle(area).DeviceName, null, IntPtr.Zero);
+            if (dc == IntPtr.Zero) return 0;
+            try { return GetDeviceCaps(dc, 116); } finally { DeleteDC(dc); }   // VREFRESH
+        }
+
+        /// The video's size: the area itself, made smaller to the chosen height, and never larger than 4K.
+        internal static Size OutputSize(Size area, int height)
+        {
+            double k = 1;
+            if (height > 0 && area.Height > height) k = (double)height / area.Height;
+            k = Math.Min(k, Math.Min(3840.0 / area.Width, 2160.0 / area.Height));
+            if (k >= 1) return area;
+            return new Size(Math.Max(2, (int)(area.Width * k) & ~1), Math.Max(2, (int)(area.Height * k) & ~1));
+        }
+
+        /// Makes FFmpeg write the clock time of the first picture to its log, without touching the pictures.
+        const string FirstPicture = "setpts='PTS+0*if(eq(N,0),print(RTCTIME,16),0)'";
+
+        /// Starts FFmpeg; false when it quits within the first second (a grabber or encoder it couldn't open).
+        bool StartFfmpeg(string grabber)
+        {
+            ff = null;
+            videoStart = 0;
+            lock (log) log.Clear();
+            int fps = FramesFor(Settings.RecordFps, RefreshRate(area));
+            string mouse = Settings.RecordCursor ? "1" : "0";
+            var size = OutputSize(area.Size, Settings.RecordHeight);
+            string scale = size == area.Size ? "" : ",scale=" + size.Width + ":" + size.Height + ":flags=lanczos";
+            string encoder = Encoder.Args(Settings.RecordQuality);
+            string args = "-hide_banner -loglevel error -y -thread_queue_size 1024 ";
+            string pixels = " -pix_fmt yuv420p";
+            LastGrabber = grabber;
+            var b = Screen.FromRectangle(area).Bounds;
+            if (grabber == "gfx")
+            {
+                // max_framerate well above the screen's: at the exact rate it skips a picture that comes a little early
+                string src = "gfxcapture=hmonitor=" + MonitorFromPoint(new Point(area.X + area.Width / 2, area.Y + area.Height / 2), 2).ToInt64() +
+                             ":max_framerate=1000:capture_cursor=" + mouse +
+                             ":crop_left=" + (area.X - b.X) + ":crop_top=" + (area.Y - b.Y) + ":crop_right=" + (b.Right - area.Right) + ":crop_bottom=" + (b.Bottom - area.Bottom);
+                if (scale.Length > 0) src += ":width=" + size.Width + ":height=" + size.Height + ":resize_mode=scale:scale_mode=bicubic";
+                if (encoder.StartsWith("h264_nvenc", StringComparison.Ordinal))
+                {
+                    // the card turns the colours into video ones by the BT.601 rule: say so in the file, or players guess
+                    src += ",setparams=colorspace=smpte170m:range=tv:color_primaries=bt709:color_trc=bt709";
+                    pixels = "";
+                }
+                else src += ",hwdownload,format=bgra";
+                args += "-f lavfi -i " + Ops.Q(src + "," + FirstPicture) + " ";
+            }
+            else if (grabber == "ddagrab")
+                args += "-f lavfi -i " + Ops.Q("ddagrab=framerate=" + fps + ":draw_mouse=" + mouse +
+                        ":offset_x=" + (area.X - b.X) + ":offset_y=" + (area.Y - b.Y) + ":video_size=" + area.Width + "x" + area.Height +
+                        ",hwdownload,format=bgra" + scale + "," + FirstPicture) + " ";
+            else
+                args += "-f gdigrab -framerate " + fps + " -draw_mouse " + mouse + " " +
+                        "-offset_x " + area.X + " -offset_y " + area.Y + " -video_size " + area.Width + "x" + area.Height + " -i desktop " +
+                        "-vf " + Ops.Q(FirstPicture + scale) + " ";
+            // a steady frame rate: the grabbers deliver a picture when the screen changes, the video repeats the last one between
+            args += "-c:v " + encoder + pixels + " -fps_mode cfr -r " + fps + " " + Ops.Q(mkv);
+            var p = Launch(args, line =>
+            {
+                double us;
+                if (videoStart > 0 || !Printed(line, out us)) return false;
+                videoStart = Clock() - ((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds - us / 1e6);
+                return true;
+            });
+            if (p.WaitForExit(1200)) { p.Dispose(); return false; }
+            ff = p;
+            ff.Exited += (s, e) => { if (!stopping && bar != null) bar.BeginInvoke(new Action(Stop)); };
+            return true;
+        }
+
+        /// Records the microphone to a file of its own; its first sound's time comes on the same clock as Stopwatch.
+        void StartMic(string mic)
+        {
+            micStart = 0;
+            micProc = Launch("-hide_banner -loglevel error -y -thread_queue_size 1024 -f dshow -audio_buffer_size 100 -i audio=" + Ops.Q(mic) +
+                " -copyts -af " + Ops.Q("asetpts='PTS+0*if(eq(N,0),print(T,16),0)'") + " -c:a aac -b:a 160k " + Ops.Q(micFile), line =>
+            {
+                double t;
+                if (micStart > 0 || !Printed(line, out t)) return false;
+                double now = Clock();
+                micStart = Math.Abs(now - t) < 3 ? t : now - 0.1;    // a driver with a clock of its own: when it arrived
+                return true;
+            });
+        }
+
+        static double Clock() { return Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency; }
+
+        /// The number in a line FFmpeg's print() wrote: "[Eval @ 0000...] 1798059938653063.000000".
+        static bool Printed(string line, out double value)
+        {
+            value = 0;
+            int i = line.IndexOf(']');
+            return line.StartsWith("[Eval", StringComparison.Ordinal) && i > 0 &&
+                   double.TryParse(line.Substring(i + 1).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        /// Starts an FFmpeg that records until "q"; every log line goes to take first, the ones it leaves go to the log.
+        Process Launch(string args, Func<string, bool> take)
+        {
+            var p = new Process
+            {
+                StartInfo = new ProcessStartInfo(Engines.Ffmpeg, args)
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true,
+                    StandardErrorEncoding = Encoding.UTF8,
+                },
+                EnableRaisingEvents = true,
+            };
+            p.ErrorDataReceived += (s, e) => { if (e.Data != null && !take(e.Data)) lock (log) log.AppendLine(e.Data); };
+            p.Start();
+            try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }   // keep up while a game uses the processor
+            p.BeginErrorReadLine();
+            return p;
+        }
+
+        static void AskToStop(Process p) { if (p != null) try { p.StandardInput.Write("q"); p.StandardInput.Flush(); } catch { } }
+
+        static void StopProcess(Process p)
+        {
+            if (p == null) return;
+            AskToStop(p);
+            try { if (!p.WaitForExit(15000)) { p.Kill(); p.WaitForExit(3000); } } catch { }
+            p.Dispose();
+        }
+
+        /// The sound's place against the pictures, as FFmpeg input options: later sound waits, earlier sound is cut.
+        internal static string MicOffset(double videoStart, double micStart)
+        {
+            double d = videoStart > 0 && micStart > 0 ? micStart - videoStart : 0;
+            return (d >= 0 ? "-itsoffset " : "-ss ") + Math.Abs(d).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " ";
+        }
+
+        void Fail()
+        {
+            string err;
+            lock (log) err = log.ToString().Trim();
+            var lines = err.Split('\n');
+            Cleanup();
+            Say(S.T("failed"), lines.Length > 0 && lines[lines.Length - 1].Length > 0 ? lines[lines.Length - 1] : "FFmpeg", true);
+            if (Finished != null) Finished();
+        }
+
+        public void Stop()
+        {
+            if (stopping) return;
+            stopping = true;
+            if (bar != null) { bar.Close(); bar = null; }
+            if (outline != null) { outline.Close(); outline = null; }
+            if (halo != null) { halo.Close(); halo = null; }
+            var proc = ff;
+            var sound = micProc;
+            Program.RunWorker(() =>
+            {
+                try
+                {
+                    AskToStop(proc);        // both at once, so picture and sound end together
+                    StopProcess(sound);
+                    StopProcess(proc);
+                    if (!File.Exists(mkv) || new FileInfo(mkv).Length == 0) throw new Exception(S.T("failed"));
+                    // the recording is written as MKV (safe if anything stops it midway), then moved into an MP4
+                    // that every phone and website plays
+                    bool joined = false;
+                    if (File.Exists(micFile) && new FileInfo(micFile).Length > 0)
+                    {
+                        try
+                        {
+                            Ops.Ffmpeg("-i " + Ops.Q(mkv) + " " + MicOffset(videoStart, micStart) + "-i " + Ops.Q(micFile) +
+                                       " -map 0:v -map 1:a -c copy -movflags +faststart " + Ops.Q(dest), dest);
+                            joined = true;
+                        }
+                        catch { Ops.TryDelete(dest); }     // unusable sound: keep the video
+                    }
+                    if (!joined) Ops.Ffmpeg("-i " + Ops.Q(mkv) + " -c copy -movflags +faststart " + Ops.Q(dest), dest);
+                    return new OpResult { Outputs = { dest } };
+                }
+                finally { Cleanup(); }
+            }, false);
+            if (Finished != null) Finished();
+        }
+
+        void Cleanup() { Ops.TryDelete(tmpDir); }
+
+        public static string LastMessage;   // self-test: what would have been shown
+
+        static void Say(string title, string text, bool warning)
+        {
+            LastMessage = title + ": " + text;
+            if (Program.App != null) Program.App.Notify(title, text, null, warning ? ToolTipIcon.Warning : ToolTipIcon.None);
+        }
+    }
+
+    /// The fastest H.264 encoder this PC has: the graphics card's when it works, otherwise a light software one.
+    /// Quality: "high" (bigger file), "medium" or "small" (smaller file).
+    static class Encoder
+    {
+        static string chosen;   // the encoder name that worked
+
+        public static int Level(string quality) { return quality == "high" ? 18 : quality == "small" ? 30 : 23; }
+
+        static string For(string name, int q)
+        {
+            switch (name)
+            {
+                case "h264_nvenc": return "h264_nvenc -preset p4 -bf 0 -rc vbr -cq " + q + " -b:v 0";
+                case "h264_qsv": return "h264_qsv -global_quality " + q;
+                case "h264_amf": return "h264_amf -quality balanced -rc cqp -qp_i " + (q - 1) + " -qp_p " + (q + 1);
+                default: return "libx264 -preset veryfast -crf " + q;
+            }
+        }
+
+        public static string Args(string quality)
+        {
+            int q = Level(quality);
+            if (chosen != null) return For(chosen, q);
+            foreach (var name in new[] { "h264_nvenc", "h264_qsv", "h264_amf" })
+            {
+                string log;
+                int code = Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -f lavfi -i color=s=256x256:d=0.2 -frames:v 3 -c:v " + For(name, 23) + " -f null -", out log);
+                if (code == 0) { chosen = name; return For(name, q); }
+            }
+            chosen = "libx264";
+            return For(chosen, q);
+        }
+    }
+
+    /// Exclude a window from screenshots and screen recordings (Windows 10 2004 and later).
+    static class CaptureExclusion
+    {
+        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+        public static void Apply(IntPtr h) { try { SetWindowDisplayAffinity(h, 0x11); } catch { } }
+    }
+
+    /// The small bar during a recording: a red dot, the time, and Stop.
+    class RecordBar : Form
+    {
+        readonly Func<DateTime> started;
+        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 250 };
+        readonly Label time;
+
+        public RecordBar(Rectangle area, Func<DateTime> started, Action stop)
+        {
+            this.started = started;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = false;
+            BackColor = Color.FromArgb(30, 22, 16);
+            Size = new Size(210, 44);
+            var scr = Screen.FromRectangle(area).WorkingArea;
+            int y = area.Y - Height - 8 >= scr.Top ? area.Y - Height - 8 : Math.Min(scr.Bottom - Height - 8, area.Bottom + 8);
+            if (area.Y <= scr.Top + 4 && area.Bottom >= scr.Bottom - 4) y = scr.Top + 8;      // whole screen: on top of it
+            Location = new Point(Math.Max(scr.Left, Math.Min(scr.Right - Width, area.X + (area.Width - Width) / 2)), Math.Max(scr.Top, y));
+
+            var dot = new Panel { Size = new Size(12, 12), Location = new Point(16, 16), BackColor = Color.FromArgb(230, 40, 40) };
+            using (var gp = new GraphicsPath()) { gp.AddEllipse(0, 0, 12, 12); dot.Region = new Region(gp); }
+            time = new Label { AutoSize = false, Size = new Size(70, 44), Location = new Point(34, 0), ForeColor = Color.White, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Consolas", 12f) };
+            var stopBtn = Theme.MakeButton("■  " + S.T("stop_record"), true);
+            stopBtn.Size = new Size(96, 32);
+            stopBtn.Location = new Point(Width - 96 - 6, 6);
+            stopBtn.Click += (s, e) => stop();
+            Controls.AddRange(new Control[] { dot, time, stopBtn });
+            tick.Tick += (s, e) =>
+            {
+                var t = DateTime.Now - started();
+                time.Text = ((int)t.TotalMinutes).ToString("00") + ":" + t.Seconds.ToString("00");
+                dot.Visible = t.Milliseconds < 600;   // gentle blink
+            };
+            tick.Start();
+            HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
+            using (var gp = Theme.Round(new RectangleF(0, 0, Width, Height), 12)) Region = new Region(gp);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void Dispose(bool disposing) { if (disposing) tick.Dispose(); base.Dispose(disposing); }
+    }
+
+    /// A thin outline around the area being recorded; clicks go through it.
+    class RecordOutline : Form
+    {
+        public RecordOutline(Rectangle area)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = false;
+            Bounds = Rectangle.Inflate(area, 3, 3);
+            BackColor = Color.Magenta;
+            TransparencyKey = Color.Magenta;
+            HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x20 | 0x80000 | 0x80; return cp; }   // transparent, layered, tool window
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (var p = new Pen(Color.FromArgb(230, 40, 40), 3) { DashStyle = DashStyle.Dash })
+                e.Graphics.DrawRectangle(p, 1, 1, Width - 3, Height - 3);
+        }
+    }
+
+    /// A yellow circle that follows the pointer and rings on each click, while recording. It is an ordinary
+    /// see-through window on top of everything, so it shows up in the video; clicks pass through it.
+    class CursorHalo : Form
+    {
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+        readonly bool halo, clicks;
+        readonly float sc;
+        readonly int size;
+        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 15 };
+        readonly List<KeyValuePair<int, bool>> rings = new List<KeyValuePair<int, bool>>();   // start time, right button
+        const int RingMs = 450;
+        bool wasLeft, wasRight, heldDrawn;
+        Point lastAt = new Point(int.MinValue, int.MinValue);
+
+        public CursorHalo(bool halo, bool clicks)
+        {
+            this.halo = halo;
+            this.clicks = clicks;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            sc = Native.ScaleAt(Cursor.Position);
+            size = (int)(100 * sc);
+            Bounds = new Rectangle(Cursor.Position.X - size / 2, Cursor.Position.Y - size / 2, size, size);
+            tick.Tick += (s, e) => Step();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80000 | 0x20 | 0x80 | 0x8 | 0x08000000;   // layered, click-through, tool window, topmost, no activate
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Step(); tick.Start(); }
+        protected override void Dispose(bool disposing) { if (disposing) tick.Dispose(); base.Dispose(disposing); }
+
+        internal static Point? TestAt;   // self-test: a fixed spot instead of the real pointer
+
+        /// Self-test: as if the button had just been pressed.
+        internal void TestClick(bool right) { rings.Add(new KeyValuePair<int, bool>(Environment.TickCount, right)); lastAt = new Point(int.MinValue, 0); }
+
+        void Step()
+        {
+            bool left = (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 0x02 : 0x01) & 0x8000) != 0;
+            bool right = (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 0x01 : 0x02) & 0x8000) != 0;
+            if (clicks)
+            {
+                if (left && !wasLeft) rings.Add(new KeyValuePair<int, bool>(Environment.TickCount, false));
+                if (right && !wasRight) rings.Add(new KeyValuePair<int, bool>(Environment.TickCount, true));
+            }
+            wasLeft = left; wasRight = right;
+            int now = Environment.TickCount;
+            rings.RemoveAll(r => now - r.Key >= RingMs);
+            bool held = clicks && (left || right);
+            Point at = TestAt ?? Cursor.Position;
+            if (at == lastAt && rings.Count == 0 && held == heldDrawn) return;   // nothing changed
+            lastAt = at;
+            heldDrawn = held;
+            Draw(at, now, held, left);
+        }
+
+        void Draw(Point at, int now, bool held, bool left)
+        {
+            using (var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    float c = size / 2f;
+                    if (halo)
+                    {
+                        float r = 22 * sc;
+                        using (var b = new SolidBrush(Color.FromArgb(105, 255, 221, 0))) g.FillEllipse(b, c - r, c - r, 2 * r, 2 * r);
+                        using (var p = new Pen(Color.FromArgb(210, 255, 190, 0), 2 * sc)) g.DrawEllipse(p, c - r, c - r, 2 * r, 2 * r);
+                    }
+                    if (held)
+                    {
+                        float r = 9 * sc;
+                        var col = left ? Color.FromArgb(150, 255, 122, 36) : Color.FromArgb(150, 40, 140, 255);
+                        using (var b = new SolidBrush(col)) g.FillEllipse(b, c - r, c - r, 2 * r, 2 * r);
+                    }
+                    foreach (var ring in rings)
+                    {
+                        float t = Math.Min(1f, (now - ring.Key) / (float)RingMs);
+                        float r = (12 + 32 * t) * sc;
+                        int a = (int)(235 * (1 - t));
+                        var col = ring.Value ? Color.FromArgb(a, 40, 140, 255) : Color.FromArgb(a, 255, 122, 36);
+                        using (var p = new Pen(col, 3.5f * sc)) g.DrawEllipse(p, c - r, c - r, 2 * r, 2 * r);
+                    }
+                }
+                Apply(bmp, new Point(at.X - size / 2, at.Y - size / 2));
+            }
+        }
+
+        void Apply(Bitmap bmp, Point topLeft)
+        {
+            IntPtr screen = Native.GetDC(IntPtr.Zero);
+            IntPtr mem = Native.CreateCompatibleDC(screen);
+            IntPtr hbmp = bmp.GetHbitmap(Color.FromArgb(0));
+            IntPtr old = Native.SelectObject(mem, hbmp);
+            try
+            {
+                var sz = new Native.SIZE(bmp.Width, bmp.Height);
+                var src = new Native.POINT(0, 0);
+                var dst = new Native.POINT(topLeft.X, topLeft.Y);
+                var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = Native.AC_SRC_ALPHA };
+                Native.UpdateLayeredWindow(Handle, screen, ref dst, ref sz, mem, ref src, 0, ref blend, Native.ULW_ALPHA);
+            }
+            finally
+            {
+                Native.SelectObject(mem, old);
+                Native.DeleteObject(hbmp);
+                Native.DeleteDC(mem);
+                Native.ReleaseDC(IntPtr.Zero, screen);
+            }
+        }
+    }
+
+    /// The Windows default microphone, by the name FFmpeg's DirectShow input knows it.
+    static class Microphone
+    {
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
+
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+        }
+
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMDevice
+        {
+            int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+            int OpenPropertyStore(int access, out IPropertyStore store);
+        }
+
+        [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPropertyStore
+        {
+            int GetCount(out int n);
+            int GetAt(int i, out PropKey key);
+            int GetValue(ref PropKey key, out PropVariant value);
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid fmtid; public int pid; }
+        [StructLayout(LayoutKind.Explicit)] struct PropVariant { [FieldOffset(0)] public short vt; [FieldOffset(8)] public IntPtr p; [FieldOffset(16)] public IntPtr pad; }
+
+        static string DefaultName()
+        {
+            try
+            {
+                var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                IMMDevice dev;
+                if (en.GetDefaultAudioEndpoint(1, 0, out dev) != 0 || dev == null) return null;     // capture, console
+                IPropertyStore store;
+                if (dev.OpenPropertyStore(0, out store) != 0) return null;
+                var key = new PropKey { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };   // friendly name
+                PropVariant v;
+                if (store.GetValue(ref key, out v) != 0 || v.vt != 31) return null;
+                return Marshal.PtrToStringUni(v.p);
+            }
+            catch { return null; }
+        }
+
+        /// The DirectShow name of the default microphone (DirectShow may cut long names), else the first one; null
+        /// when the PC has no microphone.
+        /// The microphones FFmpeg can record from, by their DirectShow names.
+        public static List<string> DshowNames()
+        {
+            string log;
+            var names = new List<string>();
+            if (Engines.Ffmpeg == null) return names;
+            Ops.Run(Engines.Ffmpeg, "-hide_banner -list_devices true -f dshow -i dummy", out log);
+            foreach (var line in log.Split('\n'))
+            {
+                if (!line.TrimEnd().EndsWith("(audio)", StringComparison.Ordinal)) continue;
+                int a = line.IndexOf('"'), b = line.LastIndexOf('"');
+                if (a >= 0 && b > a) names.Add(line.Substring(a + 1, b - a - 1));
+            }
+            return names;
+        }
+
+        /// The microphone chosen in Settings when it is still connected, else the Windows default one.
+        public static string DshowName(string chosen)
+        {
+            var names = DshowNames();
+            if (names.Count == 0) return null;
+            if (!string.IsNullOrEmpty(chosen) && names.Contains(chosen)) return chosen;
+            string def = DefaultName();
+            if (def != null)
+            {
+                var hit = names.FirstOrDefault(n => n == def) ?? names.FirstOrDefault(n => def.StartsWith(n, StringComparison.Ordinal) || n.StartsWith(def, StringComparison.Ordinal));
+                if (hit != null) return hit;
+            }
+            return names[0];
+        }
+    }
+}

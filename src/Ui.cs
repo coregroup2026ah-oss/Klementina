@@ -267,6 +267,36 @@ namespace Klementina
             return Quiet();
         }
 
+        public static OpResult LockPdf(List<string> files)
+        {
+            var dlg = new KDialog(S.T("lock_pdf"));
+            var a = dlg.AddInput(S.T("password"), "");
+            var b = dlg.AddInput(S.T("password_again"), "");
+            a.UseSystemPasswordChar = b.UseSystemPasswordChar = true;
+            dlg.Check = () =>
+            {
+                if (a.Text.Length == 0) return false;
+                if (a.Text != b.Text) { MessageBox.Show(dlg, S.T("password_mismatch"), dlg.Text); return false; }
+                return true;
+            };
+            if (!dlg.Ask(S.T("lock_pdf"))) return Quiet();
+            string pw = a.Text;
+            Program.RunWorker(() => Ops.Each(files, f => new List<string> { PdfTools.Lock(f, pw) }), true);
+            return Quiet();
+        }
+
+        public static OpResult UnlockPdf(List<string> files)
+        {
+            var dlg = new KDialog(S.T("unlock_pdf"));
+            var a = dlg.AddInput(S.T("password"), "");
+            a.UseSystemPasswordChar = true;
+            dlg.Check = () => a.Text.Length > 0;
+            if (!dlg.Ask(S.T("unlock_pdf"))) return Quiet();
+            string pw = a.Text;
+            Program.RunWorker(() => Ops.Each(files, f => new List<string> { PdfTools.Unlock(f, pw) }), true);
+            return Quiet();
+        }
+
         public static OpResult ExtractPages(List<string> files)
         {
             string src = files[0];
@@ -325,20 +355,11 @@ namespace Klementina
         }
 
         /// Selection in the front-most File Explorer window (windows are enumerated top to bottom in z-order).
-        public static List<string> TopmostExplorer()
+        /// The folder window (not the desktop) under a point on the screen, or zero.
+        public static IntPtr FolderWindowAt(Point screenPt)
         {
-            var res = new List<string>();
-            Native.EnumWindowsAll(h =>
-            {
-                if (res.Count == 0 && Native.IsWindowVisible(h) && Native.ClassOf(h) == "CabinetWClass")
-                {
-                    var sel = Of(h);
-                    if (sel.Count > 0) res.AddRange(sel);
-                    else res.Add(null); // stop at the first Explorer window even if nothing is selected
-                }
-            });
-            res.RemoveAll(p => p == null);
-            return res;
+            IntPtr h = Native.GetAncestor(Native.WindowFromPoint(new Native.POINT(screenPt.X, screenPt.Y)), Native.GA_ROOT);
+            return Native.ClassOf(h) == "CabinetWClass" ? h : IntPtr.Zero;
         }
 
         public static List<string> AtPoint(Point screenPt)

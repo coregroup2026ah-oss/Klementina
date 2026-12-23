@@ -30,7 +30,12 @@ namespace Klementina
             var media = new List<Media>();
             var first = pages.FirstOrDefault(p => !p.Ocr) ?? pages.FirstOrDefault() ?? new PdfText.Page();
             var allRuns = pages.SelectMany(p => PdfText.Flatten(p.Blocks)).SelectMany(b => b.Kind == PdfText.Kind.Row ? b.CellRuns.SelectMany(c => c) : b.Runs).ToList();
-            if (exact != null) allRuns.AddRange(exact.Where(e => e != null).SelectMany(e => e.Lines).SelectMany(l => l.Runs));
+            if (exact != null)
+            {
+                foreach (var l in exact.Where(e => e != null).SelectMany(e => e.Lines)) l.Runs = MergeRuns(l.Runs);
+                allRuns.AddRange(exact.Where(e => e != null).SelectMany(e => e.Lines).SelectMany(l => l.Runs));
+            }
+            SubstituteFonts(allRuns, exact == null ? null : exact.Where(e => e != null).SelectMany(e => e.Lines).ToList());
             string bodyFont = allRuns.Where(r => !string.IsNullOrEmpty(r.Font)).GroupBy(r => r.Font).OrderByDescending(g => g.Sum(r => r.Text.Length)).Select(g => g.Key).FirstOrDefault() ?? "Segoe UI";
             double bodySize = allRuns.GroupBy(r => r.Size).OrderByDescending(g => g.Sum(r => r.Text.Length)).Select(g => g.Key).FirstOrDefault();
             if (bodySize < 6 || bodySize > 30) bodySize = 11;
@@ -184,6 +189,7 @@ namespace Klementina
                 if (room < lineH) lineH = Math.Max(size * 0.95, room);
                 double top = baseFromTop - lineH * share;
                 double gap = Math.Max(0, top - y);
+                double rowPad = 0;
                 if (row.Count == 1)
                 {
                     sb.Append(PiecePara(row[0], p.X0, p.X0 + p.Width, gap, lineH, bodyFont, bodySize));
@@ -202,13 +208,24 @@ namespace Klementina
                     foreach (var side in new[] { "top", "left", "bottom", "right", "insideH", "insideV" }) sb.Append("<w:" + side + " w:val=\"nil\"/>");
                     sb.Append("</w:tblBorders><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"0\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
                     foreach (int w in widths) sb.Append("<w:gridCol w:w=\"" + w + "\"/>");
-                    sb.Append("</w:tblGrid><w:tr><w:trPr><w:trHeight w:val=\"" + Tw(lineH) + "\" w:hRule=\"exact\"/></w:trPr>");
+                    // Word clips a cell's text to the cell, and marks that hang deep below the line (the dots under a
+                    // final ي in Kufi fonts) fall just outside it; so the row gets room below the text, as much as the
+                    // space before the next row allows, and that room is taken off the next row's gap
+                    double pad = size * 0.4;
+                    if (ri + 1 < rows.Count)
+                    {
+                        var next = rows[ri + 1].OrderByDescending(l => l.Size).First();
+                        double nextTop = (p.Y0 + p.Height - next.Baseline) - rows[ri + 1].Max(l => l.Size) * 1.05 * share;
+                        pad = Math.Max(0, Math.Min(pad, nextTop - (top + lineH)));
+                    }
+                    rowPad = pad;
+                    sb.Append("</w:tblGrid><w:tr><w:trPr><w:trHeight w:val=\"" + Tw(lineH + pad) + "\" w:hRule=\"exact\"/></w:trPr>");
                     for (int i = 0; i < pieces.Count; i++)
                         sb.Append("<w:tc><w:tcPr><w:tcW w:w=\"" + widths[i] + "\" w:type=\"dxa\"/></w:tcPr>")
                           .Append(PiecePara(pieces[i], edges[i], edges[i + 1], 0, lineH, bodyFont, bodySize)).Append("</w:tc>");
                     sb.Append("</w:tr></w:tbl>");
                 }
-                y = Math.Max(y, top) + lineH;
+                y = Math.Max(y, top) + lineH + rowPad;
             }
             return sb.ToString();
         }
@@ -279,6 +296,116 @@ namespace Klementina
         static PdfText.Run Piece(PdfText.Run r, string text)
         {
             return new PdfText.Run { Text = text, Font = r.Font, Size = r.Size, Bold = r.Bold, Italic = r.Italic, Color = r.Color, Rise = r.Rise };
+        }
+
+        /// One line's runs with the needless splits taken out. A PDF often draws punctuation (":", «», brackets) in
+        /// another font than the words around it, and breaks a word where a mark like a shadda sits; as separate
+        /// runs Word can no longer join the Arabic letters across them, and each gets its own width fitting, which
+        /// opens gaps inside words. Punctuation takes the font of the text next to it, then runs that look the same
+        /// become one.
+        internal static List<PdfText.Run> MergeRuns(List<PdfText.Run> runs)
+        {
+            if (runs == null || runs.Count < 2) return runs;
+            var list = runs.Select(r => r.Image != null ? r : Piece(r, r.Text)).ToList();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var r = list[i];
+                // a letter with a shadda or another mark is drawn a little off the line; inside Arabic words that is
+                // never a raised or lowered (x², footnote) piece, and lowering it cuts the word in two
+                if (r.Image == null && r.Rise != 0 && r.Text != null && r.Text.Any(IsRtlChar) && !r.Text.Any(char.IsDigit)) r.Rise = 0;
+                if (r.Image != null || string.IsNullOrEmpty(r.Text) || r.Text.Any(char.IsLetterOrDigit)) continue;
+                PdfText.Run near = null;
+                for (int j = i - 1; j >= 0 && near == null; j--) if (IsWords(list[j])) near = list[j];
+                for (int j = i + 1; j < list.Count && near == null; j++) if (IsWords(list[j])) near = list[j];
+                if (near != null && Math.Abs(near.Size - r.Size) < 0.6) { r.Font = near.Font; r.Size = near.Size; }
+            }
+            var merged = new List<PdfText.Run>();
+            foreach (var r in list)
+            {
+                var last = merged.Count > 0 ? merged[merged.Count - 1] : null;
+                if (last != null && last.Image == null && r.Image == null && last.Font == r.Font && Math.Abs(last.Size - r.Size) < 0.01 &&
+                    last.Bold == r.Bold && last.Italic == r.Italic && last.Color == r.Color && Math.Abs(last.Rise - r.Rise) < 0.01)
+                    last.Text += r.Text;
+                else merged.Add(r);
+            }
+            return merged;
+        }
+
+        static bool IsWords(PdfText.Run r) { return r.Image == null && !string.IsNullOrEmpty(r.Text) && r.Text.Any(char.IsLetterOrDigit); }
+
+        /// Word can only draw a font that is installed; the PDF carries its own copy, which Word can't use. Measuring
+        /// and writing a missing font's name makes Word fall back to something of a quite different width, which the
+        /// width fitting then answers by stretching the letters (up to 140%) and squeezing them back with gaps. So a
+        /// missing font is replaced by the closest installed one, and the line is measured in the font Word will draw.
+        static void SubstituteFonts(List<PdfText.Run> runs, List<PdfText.ExactLine> lines)
+        {
+            var arabicFamilies = new HashSet<string>(runs.Where(r => !string.IsNullOrEmpty(r.Font) && r.Text != null && r.Text.Any(IsRtlChar)).Select(r => r.Font));
+            var map = new Dictionary<string, string>();
+            foreach (var r in runs)
+            {
+                if (string.IsNullOrEmpty(r.Font)) continue;
+                string to;
+                if (!map.TryGetValue(r.Font, out to)) map[r.Font] = to = SubstituteFont(r.Font, arabicFamilies.Contains(r.Font), lines);
+                r.Font = to;
+            }
+        }
+
+        [ThreadStatic] static HashSet<string> installed;
+
+        internal static bool IsInstalled(string family)
+        {
+            if (installed == null)
+            {
+                installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try { using (var fc = new System.Drawing.Text.InstalledFontCollection()) foreach (var f in fc.Families) installed.Add(f.Name); }
+                catch { }
+            }
+            return installed.Count == 0 || installed.Contains(family);
+        }
+
+        /// The installed font whose width comes closest to the PDF's for the lines written in this family (measured
+        /// on the page's own text), so the letters need the least stretching or squeezing; null without such lines.
+        static string ClosestWidth(string family, string[] candidates, List<PdfText.ExactLine> lines)
+        {
+            if (lines == null) return null;
+            var own = lines.Where(l => l.Right - l.Left > 20 && l.Runs.All(r => r.Image == null && r.Font == family)).Take(60).ToList();
+            if (own.Count < 2) return null;
+            string best = null; double bestErr = double.MaxValue;
+            foreach (var c in candidates.Where(IsInstalled))
+            {
+                var ks = own.Select(l =>
+                {
+                    double w = l.Runs.Sum(r => { var cp = Piece(r, r.Text); cp.Font = c; return MeasurePt(cp, c, l.Rtl); });
+                    return w > 0 ? (l.Right - l.Left) / w : 1;
+                }).OrderBy(k => k).ToList();
+                double err = Math.Abs(Math.Log(ks[ks.Count / 2]));
+                if (err < bestErr) { bestErr = err; best = c; }
+            }
+            return best;
+        }
+
+        internal static string SubstituteFont(string family, bool arabic, List<PdfText.ExactLine> lines = null)
+        {
+            if (string.IsNullOrEmpty(family) || IsInstalled(family)) return family;
+            string n = family.ToLowerInvariant();
+            arabic = arabic || new[] { "arab", "kufi", "naskh", "urdu", "farsi", "persian", "nastaliq" }.Any(n.Contains);
+            Func<string[], string> first = names => names.FirstOrDefault(IsInstalled);
+            string pick = null;
+            if (n.Contains("mono") || n.Contains("courier") || n.Contains("consol") || n.Contains("code")) pick = first(new[] { "Courier New", "Consolas" });
+            else if (arabic && (n.Contains("naskh") || n.Contains("amiri") || n.Contains("scheherazade") || n.Contains("lateef") || n.Contains("traditional")))
+            {
+                var naskh = new[] { "Traditional Arabic", "Simplified Arabic", "Sakkal Majalla", "Arabic Typesetting", "Times New Roman" };
+                pick = ClosestWidth(family, naskh, lines) ?? first(naskh);
+            }
+            else if (arabic)
+            {
+                var sans = new[] { "Segoe UI", "Dubai", "Tahoma", "Arial" };
+                pick = ClosestWidth(family, sans, lines) ?? first(sans);
+            }
+            else if ((n.Contains("serif") && !n.Contains("sans")) || n.Contains("times") || n.Contains("tinos") || n.Contains("georgia") || n.Contains("garamond") || n.Contains("roman"))
+                pick = first(new[] { "Times New Roman", "Georgia" });
+            else pick = first(new[] { "Arial", "Segoe UI" });
+            return pick ?? family;
         }
 
         const double RtlStartShift = 1.0;

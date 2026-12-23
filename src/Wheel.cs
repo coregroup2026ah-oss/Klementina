@@ -17,6 +17,10 @@ namespace Klementina
         public List<string> Files = new List<string>();
         public bool KeyboardMode;
         public event Action<OpItem, List<string>> Execute;
+        bool openedEmpty;   // opened with no file: dropping one on it shows that file's options
+
+        /// Open from the keyboard with no file, still waiting for one to be dragged in.
+        public bool WaitingForFile { get { return Visible && KeyboardMode && openedEmpty && Files.Count == 0; } }
 
         List<OpItem> all = new List<OpItem>();
         List<OpItem> shown = new List<OpItem>();
@@ -67,6 +71,7 @@ namespace Klementina
         {
             Kind = kind;
             KeyboardMode = keyboard;
+            openedEmpty = keyboard && (files == null || files.Count == 0);
             dark = Settings.DarkMode;
             SetFiles(files ?? new List<string>());
             hover = keyboard && shown.Count > 0 ? 0 : Outside;
@@ -211,7 +216,8 @@ namespace Klementina
 
         DragDropEffects EffectFor(DragEventArgs e)
         {
-            if (Files.Count == 0 || hover < 0 || hover >= shown.Count || shown[hover].IsMore) return DragDropEffects.None;
+            bool hubTakesFile = openedEmpty && hover == Hub && Files.Count > 0;
+            if (!hubTakesFile && (Files.Count == 0 || hover < 0 || hover >= shown.Count || shown[hover].IsMore)) return DragDropEffects.None;
             // Never report Move: the source would delete the original.
             if ((e.AllowedEffect & DragDropEffects.Copy) != 0) return DragDropEffects.Copy;
             if ((e.AllowedEffect & DragDropEffects.Link) != 0) return DragDropEffects.Link;
@@ -237,7 +243,12 @@ namespace Klementina
             e.Effect = EffectFor(e);
         }
 
-        protected override void OnDragLeave(EventArgs e) { SetHover(Outside); }
+        protected override void OnDragLeave(EventArgs e)
+        {
+            // a file dragged over an empty wheel and away again: back to the screen tools
+            if (openedEmpty && Files.Count > 0) { SetFiles(new List<string>()); hover = Outside; Render(); return; }
+            SetHover(Outside);
+        }
 
         protected override void OnDragDrop(DragEventArgs e)
         {
@@ -245,6 +256,15 @@ namespace Klementina
             if (f != null) Files = f;
             int idx = HitTest(PointToClient(new Point(e.X, e.Y)));
             e.Effect = EffectFor(e);
+            if (openedEmpty && idx == Hub && Files.Count > 0)
+            {
+                // dropped in the middle: stay open on this file's options, picked with the mouse or arrows
+                openedEmpty = false;
+                SetFiles(Files.ToList());
+                hover = shown.Count > 0 ? 0 : Outside;
+                Render();
+                return;
+            }
             Activate(idx);
             Dismiss();
         }
@@ -445,7 +465,7 @@ namespace Klementina
             // pill: size / count / cancel
             string pill;
             if (hover == Hub) pill = S.T("cancel");
-            else if (Files.Count == 0) pill = "";
+            else if (Files.Count == 0) pill = KeyboardMode ? S.T("drop_file_here") : "";
             else if (Files.Count > 1) pill = S.F("files_n", Files.Count);
             else if (Directory.Exists(Files[0])) pill = S.T("folder");
             else pill = Ops.Size(Ops.SizeOf(Files[0]));

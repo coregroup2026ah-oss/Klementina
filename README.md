@@ -13,7 +13,7 @@
 | **Alt** | الإجراءات |
 
 - أفلت في منتصف العجلة للإلغاء، واضغط مفتاحاً آخر أثناء السحب للتبديل بين العجلات. إذا كثرت الخيارات، قف على «المزيد» لتنتقل للصفحة التالية.
-- من لوحة المفاتيح: حدد ملفاً في المستكشف ثم `Ctrl+Alt+Z` (يمكن تغيير الحرف من الإعدادات)، الأسهم للاختيار، `Enter` للتنفيذ، `Tab` للتبديل، `Esc` للإلغاء.
+- من لوحة المفاتيح: حدد ملفاً في المستكشف ثم `Ctrl+Alt+Z` (يمكن تغيير الاختصار من الإعدادات)، الأسهم للاختيار، `Enter` للتنفيذ، `Tab` للتبديل، `Esc` للإلغاء.
 - النتيجة تُحفظ دائماً كنسخة جديدة بجانب الأصل (مثل `صورة-مضغوط.jpg`)، ولا يُرفع أي ملف للإنترنت.
 
 ## التحويلات
@@ -40,8 +40,15 @@
 - **الصور:** ضغط، ضغط لحجم أو نسبة محددة، تعديل الصورة (تعريض، سطوع، تباين، ظلال، حرارة الألوان…)، قص، رسم وكتابة، إخفاء أجزاء (أسود/بكسلة/تمويه)، إضافة خلفية، كولاج، دمج في PDF، قراءة رمز QR، تصغير، تدوير، قلب، أبيض وأسود، معلومات الملف، حذف البيانات المخفية.
 - **الفيديو:** ضغط، ضغط لحجم محدد، قص المدة (مع معاينة وشريط لقطات ومسطرة زمنية؛ I و O لتحديد البداية والنهاية والأسهم للتنقل)، السرعة، دمج، تقسيم، قص الأبعاد، تطنين، القنوات، 720p، كتم الصوت، تدوير، لقطة، معلومات وحذف البيانات.
 - **الصوت:** ضغط، ضغط لحجم محدد، قص المدة (بشكل الموجة مع قص الصمت تلقائياً)، تطنين (Bleep)، القنوات (مونو/ستيريو ومستوى كل جهة)، توحيد الصوت، السرعة، دمج، تقسيم، تعديل بيانات الأغنية، حذف البيانات.
-- **PDF:** ضغط، ضغط لحجم محدد، دمج، تقسيم، ترتيب الصفحات (سحب، تدوير، حذف)، استخراج صفحات، تدوير، معلومات وحذف البيانات.
+- **PDF:** ضغط، ضغط لحجم محدد، دمج، تقسيم، ترتيب الصفحات (سحب، تدوير، حذف)، استخراج صفحات، تدوير، قفل بكلمة سر وإزالتها، معلومات وحذف البيانات.
 - **لكل الملفات:** ضغط ZIP، بصمة SHA-256، خصائص.
+
+## الشاشة
+- **لقطة شاشة** (‪Ctrl+Alt+S‬): منطقة أو نافذة أو الشاشة كاملة، تُحفظ في «الصور\Klementina» وتُنسخ للحافظة، وبنقرة على الإشعار تكتب أو ترسم عليها.
+- **تسجيل الشاشة** (‪Ctrl+Alt+R‬): منطقة أو نافذة أو الشاشة كاملة مع صوت الميكروفون، بشريط صغير فيه الوقت وزر الإيقاف، ويُحفظ MP4 في «الفيديوهات\Klementina». يلتقط كل صورة تعرضها الشاشة (حتى 320 إطاراً في الثانية حسب سرعتها) وبدقتها حتى 4K، وكامل السرعة يحتاج Windows 11 وكرت شاشة NVIDIA.
+- **نسخ النص من الشاشة** (‪Ctrl+Alt+T‬): حدد منطقة فيها كتابة (عربي أو إنجليزي) فتُنسخ نصاً.
+- **الإعدادات ← التسجيل والاختصارات:** اختر أي اختصار تريده، والميكروفون، وحجم الفيديو، ومكان حفظ اللقطات والفيديوهات.
+- ‪Ctrl+Alt+Z‬ بدون ملف محدد يفتح العجلة بهذه الأدوات، واسحب أي ملف إلى وسطها لتظهر خياراته.
 
 ## الإجراءات
 نسخ، نسخ المسار، نقل إلى، نسخ إلى، الطرفية، تعويم (رف عائم تسحب منه الملف لاحقاً)، مشاركة (مشاركة Windows/Nearby Share)، إظهار في المجلد، فتح بـ.
@@ -69,7 +76,7 @@
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.2.0.exe   (يحتاج Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.4.0.exe   (يحتاج Inno Setup 6.7+)
 tests\run-tests.cmd <مجلد فارغ>
 ```
 
@@ -89,7 +96,7 @@ tests\run-tests.cmd <مجلد فارغ>
 **Klementina** is a file converter and editor for Windows that works right where your cursor is: drag a file, tap a key, and drop it on what you want. The interface is in Arabic and English. It was inspired by the idea of Tangerine for Mac and built from scratch for Windows.
 
 ### How it works
-While dragging a file, tap **Shift** for the format wheel, **Ctrl** for tools, or **Alt** for actions. Drop in the middle of the wheel to cancel. You can also select a file in File Explorer and press `Ctrl+Alt+Z` (the letter can be changed in Settings).
+While dragging a file, tap **Shift** for the format wheel, **Ctrl** for tools, or **Alt** for actions. Drop in the middle of the wheel to cancel. You can also select a file in File Explorer and press `Ctrl+Alt+Z` (the shortcut can be changed in Settings).
 
 The result is always saved as a new copy next to the original. Nothing is uploaded anywhere: everything runs on your PC.
 
@@ -98,6 +105,9 @@ The result is always saved as a new copy next to the original. Nothing is upload
 - **Images:** compress (also to a target size), adjust, crop, annotate, redact, add a background, collage, combine into PDF, read QR codes, resize, rotate, strip metadata.
 - **Video and audio:** compress, trim with preview or waveform, speed, merge, split, crop, bleep, channels, normalize loudness, edit song tags.
 - **PDF:** compress, merge, split, reorder pages, extract pages, rotate, convert to Word with the pictures, colours, fonts, backgrounds, headings, lists and tables kept (no Office needed), with Arabic laid out right to left; the exact copy puts every line back on its underline and dots. PDF to PowerPoint makes a slide per page that looks like the page, with real, editable text boxes (no PowerPoint needed), and PDF or CSV to Excel needs no Excel either. Scanned pages and designs saved as pictures are read with the OCR built into Windows (Arabic and English), rebuilding tables, colours and two-column layouts, with the photos cut out and put back in place.
+- **Screen:** screenshot (Ctrl+Alt+S), screen recording with the microphone (Ctrl+Alt+R), and copy the text in any part of the screen, Arabic or English (Ctrl+Alt+T). Recordings keep every picture the screen shows (up to 320 a second, as fast as the screen is) at its own size up to 4K; full speed needs Windows 11 and an NVIDIA card. Any shortcut, the microphone, the video size and the save folders can be chosen in Settings → Recording & shortcuts. Ctrl+Alt+Z with nothing selected opens the wheel with these tools; drop a file in its middle to get that file's options.
+- **PDF passwords:** lock a PDF with a password, or remove a password you know.
+- **Updates:** once a week Klementina asks GitHub whether a newer version is out and tells you (it can be turned off in Settings; nothing about you is sent).
 - **Actions:** copy, copy path, move to, copy to, open a terminal, a floating shelf, Windows Share, show in folder, open with.
 
 Converting Word, Excel and PowerPoint files themselves needs Microsoft Office. Everything else works out of the box.
@@ -120,7 +130,7 @@ Klementina builds with the C# compiler that already ships with Windows (.NET Fra
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.2.0.exe   (needs Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.4.0.exe   (needs Inno Setup 6.7+)
 tests\run-tests.cmd <empty folder>
 ```
 

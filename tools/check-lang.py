@@ -38,7 +38,7 @@ def english():
 
 
 def marks(t):
-    return sorted(re.findall(r'\{\d\}|§HK§', t)), t.count(BS + 'n')
+    return sorted(re.findall(r'\{\d\}|§HK§|Ctrl\+Alt\+S / R / T|Ctrl\+Alt\+[SRT]\b', t)), t.count(BS + 'n')
 
 
 def main():

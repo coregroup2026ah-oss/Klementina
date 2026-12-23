@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -76,6 +76,8 @@ namespace Klementina
         bool paused;
         int jobs;
         string lastOutput, lastLink;
+        Action lastClick;
+        bool outsideDown;   // empty wheel: a press outside it may be the start of a drag onto it
 
         public App()
         {
@@ -86,11 +88,13 @@ namespace Klementina
             tray.Visible = true;
             tray.BalloonTipClicked += (s, e) =>
             {
-                if (lastLink != null) { try { Process.Start(lastLink); } catch { } }
+                if (lastClick != null) { try { lastClick(); } catch { } }
+                else if (lastLink != null) { try { Process.Start(lastLink); } catch { } }
                 else if (lastOutput != null) Ui.RevealPath(lastOutput);
             };
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowHelp(); };
             BuildMenu();
+            Catalog.OpenSettings = ShowSettings;   // the wheel and the help window open the settings too
 
             wheel.Execute += Run;
             hideTimer.Tick += (s, e) => { hideTimer.Stop(); if (!wheel.KeyboardMode) wheel.Dismiss(); };
@@ -103,12 +107,31 @@ namespace Klementina
                 var k = Settings.KindForKey(key);
                 if (k != null && wheel.Visible) wheel.SwitchKind(k.Value);
             };
-            hooks.MouseReleased += () => { if (wheel.Visible && !wheel.KeyboardMode) { hideTimer.Stop(); hideTimer.Start(); } };
-            hooks.MouseDownAt += pt => { if (wheel.Visible && wheel.KeyboardMode && !wheel.Bounds.Contains(pt)) wheel.Dismiss(); };
+            hooks.MouseReleased += () =>
+            {
+                if (wheel.Visible && !wheel.KeyboardMode) { hideTimer.Stop(); hideTimer.Start(); }
+                else if (wheel.Visible && outsideDown && wheel.WaitingForFile && !wheel.Bounds.Contains(Cursor.Position)) wheel.Dismiss();
+                outsideDown = false;
+            };
+            hooks.MouseDownAt += pt =>
+            {
+                if (!wheel.Visible || !wheel.KeyboardMode || wheel.Bounds.Contains(pt)) return;
+                // an empty wheel stays while a file may be dragged onto it; it closes when the press ends elsewhere
+                if (wheel.WaitingForFile) outsideDown = true; else wheel.Dismiss();
+            };
             hooks.NavKey += k => wheel.Nav(k);
 
-            hotkey.Pressed += OnHotkey;
+            hotkey.Pressed += id =>
+            {
+                if (paused) return;
+                if (id == 1 || id == 5) OnHotkey();
+                else if (id == 2) RunScreen(ScreenTools.Screenshot);
+                else if (id == 3) RunScreen(ScreenTools.ToggleRecording);
+                else if (id == 4) RunScreen(ScreenTools.CopyText);
+            };
             ApplyHotkey();
+            // while a shortcut box in the settings waits for keys, Klementina's own shortcuts step aside
+            HotkeyBox.Capturing += on => { if (on) hotkey.UnregisterAll(); else ApplyHotkey(false); };
 
             if (Settings.FirstRun)
             {
@@ -117,17 +140,32 @@ namespace Klementina
                 ShowHelp();
             }
             else Notify("كلمنتينة · Klementina", S.T("welcome"), null);
+            UpdateCheck.Start(this);
+        }
+
+        void RunScreen(Func<List<string>, OpResult> tool)
+        {
+            wheel.Dismiss();
+            try { Report(tool(new List<string>())); }
+            catch (Exception ex) { Fail(Ops.Clean(ex)); }
+            BuildMenu();   // "Record" ↔ "Stop recording"
         }
 
         void BuildMenu()
         {
             var menu = new ContextMenuStrip { RightToLeft = S.Rtl ? RightToLeft.Yes : RightToLeft.No };
+            Func<string, string> keys = k => Settings.ScreenKeys && k.Length > 0 ? "\t" + k : "";
+            menu.Items.Add(S.T("screenshot") + keys(Settings.HotkeyShot), null, (s, e) => RunScreen(ScreenTools.Screenshot));
+            menu.Items.Add(S.T(ScreenTools.Recording ? "stop_record" : "screen_record") + keys(Settings.HotkeyRecord), null, (s, e) => RunScreen(ScreenTools.ToggleRecording));
+            menu.Items.Add(S.T("screen_text") + keys(Settings.HotkeyText), null, (s, e) => RunScreen(ScreenTools.CopyText));
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(S.T("tray_help"), null, (s, e) => ShowHelp());
             menu.Items.Add(S.T("tray_settings"), null, (s, e) => ShowSettings());
             pauseItem = new ToolStripMenuItem(S.T("tray_pause"), null, (s, e) => TogglePause()) { Checked = paused };
             menu.Items.Add(pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(S.T("tray_exit"), null, (s, e) => ExitThread());
+            recordingShown = ScreenTools.Recording;
             var old = tray.ContextMenuStrip;
             tray.ContextMenuStrip = menu;
             if (old != null) old.Dispose();
@@ -148,11 +186,37 @@ namespace Klementina
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 
-        void ApplyHotkey()
+        void ApplyHotkey() { ApplyHotkey(true); }
+
+        /// Registers the shortcuts from the settings; tells the user about any that another program already holds.
+        void ApplyHotkey(bool warn)
         {
-            hotkey.Unregister();
-            if (Settings.HotkeyEnabled && !hotkey.Register(0x0001 | 0x0002 | 0x4000, (uint)Settings.HotkeyLetter[0])) // Ctrl+Alt+letter (no repeat)
-                Notify("كلمنتينة · Klementina", S.T("hotkey_taken"), null, ToolTipIcon.Warning);
+            hotkey.UnregisterAll();
+            var taken = new List<string>();
+            Action<int, string> reg = (id, text) =>
+            {
+                uint mods, vk;
+                if (!Hotkey.Parse(text, out mods, out vk)) return;
+                if (!hotkey.Register(id, mods | Hotkey.NoRepeat, vk)) taken.Add(text);
+            };
+            if (Settings.HotkeyEnabled)
+            {
+                reg(1, Settings.HotkeyWheel);
+                // the same wheel on Alt+Shift+its key, for people who reach for that pair
+                string alt = "Alt+Shift+" + Settings.HotkeyLetter;
+                uint m, k;
+                if (!Hotkey.Same(alt, Settings.HotkeyWheel) && Hotkey.Parse(alt, out m, out k) &&
+                    !new[] { Settings.HotkeyShot, Settings.HotkeyRecord, Settings.HotkeyText }.Any(h => Hotkey.Same(h, alt)))
+                    hotkey.Register(5, m | Hotkey.NoRepeat, k);
+            }
+            if (Settings.ScreenKeys)
+            {
+                reg(2, Settings.HotkeyShot);
+                reg(3, Settings.HotkeyRecord);
+                reg(4, Settings.HotkeyText);
+            }
+            if (warn && taken.Count > 0)
+                Notify("كلمنتينة · Klementina", S.F("hk_taken", string.Join(S.Rtl ? "، " : ", ", taken)), null, ToolTipIcon.Warning);
         }
 
         // ---------------- triggers ----------------
@@ -174,8 +238,12 @@ namespace Klementina
             if (paused) return;
             IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
             var files = ExplorerSel.Of(fg);
-            if (files.Count == 0) files = ExplorerSel.TopmostExplorer(); // focus was elsewhere: use the last Explorer window
-            if (files.Count == 0) { Notify("كلمنتينة · Klementina", S.T("select_first"), null); return; }
+            // focus is in another program (a browser, an editor): a folder window counts only when the pointer is on
+            // it. An Explorer window somewhere behind, or a file left selected on the desktop, isn't what the user
+            // is working on, and taking its selection hid the screen tools (record, screenshot, copy text)
+            if (files.Count == 0 && ExplorerSel.FolderWindowAt(Cursor.Position) != IntPtr.Zero)
+                files = ExplorerSel.Of(ExplorerSel.FolderWindowAt(Cursor.Position));
+            // nothing selected: the wheel opens empty, with the screen tools and room to drop a file in the middle
             wheel.Present(WheelKind.Convert, files, Cursor.Position, true);
         }
 
@@ -224,6 +292,7 @@ namespace Klementina
         {
             if (r == null) return;
             if (r.ClipboardText != null) { try { Clipboard.SetText(r.ClipboardText); } catch { } }
+            if (ScreenTools.Recording != recordingShown) BuildMenu();
             if (r.Quiet && r.Errors.Count == 0) return;
             if (r.Outputs.Count == 0 && r.Errors.Count > 0) { Fail(string.Join("\n", r.Errors.Take(3))); return; }
 
@@ -236,7 +305,10 @@ namespace Klementina
             if (r.Errors.Count > 0) body += "\n⚠ " + r.Errors[0];
             Notify(title, body, r.Outputs.FirstOrDefault());
             lastLink = r.Link;
+            lastClick = r.Click;
         }
+
+        bool recordingShown;
 
         void Fail(string message)
         {
@@ -247,10 +319,17 @@ namespace Klementina
         {
             lastOutput = output;
             lastLink = null;
+            lastClick = null;
             tray.BalloonTipTitle = title;
             tray.BalloonTipText = string.IsNullOrEmpty(text) ? " " : text;
             tray.BalloonTipIcon = icon;
             tray.ShowBalloonTip(4000);
+        }
+
+        public void NotifyLink(string title, string text, string link)
+        {
+            Notify(title, text, null);
+            lastLink = link;
         }
 
         void ExplainMissing(string need)
@@ -297,7 +376,8 @@ namespace Klementina
         protected override void ExitThreadCore()
         {
             hooks.Dispose();
-            hotkey.Unregister();
+            if (ScreenTools.Recorder != null) ScreenTools.Recorder.Stop();
+            hotkey.UnregisterAll();
             hotkey.DestroyHandle();
             tray.Visible = false;
             tray.Dispose();
@@ -306,24 +386,30 @@ namespace Klementina
         }
     }
 
+    /// Global shortcuts, each with its own id.
     class HotkeyWindow : NativeWindow
     {
-        public event Action Pressed;
-        bool registered;
+        public event Action<int> Pressed;
+        readonly HashSet<int> ids = new HashSet<int>();
 
         public HotkeyWindow() { CreateHandle(new CreateParams()); }
 
-        public bool Register(uint mods, uint vk) { registered = Native.RegisterHotKey(Handle, 1, mods, vk); return registered; }
-
-        public void Unregister()
+        public bool Register(int id, uint mods, uint vk)
         {
-            if (registered) Native.UnregisterHotKey(Handle, 1);
-            registered = false;
+            bool ok = Native.RegisterHotKey(Handle, id, mods, vk);
+            if (ok) ids.Add(id);
+            return ok;
+        }
+
+        public void UnregisterAll()
+        {
+            foreach (int id in ids) Native.UnregisterHotKey(Handle, id);
+            ids.Clear();
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == Native.WM_HOTKEY && Pressed != null) Pressed();
+            if (m.Msg == Native.WM_HOTKEY && Pressed != null) Pressed(m.WParam.ToInt32());
             base.WndProc(ref m);
         }
     }
@@ -354,16 +440,28 @@ namespace Klementina
                 Text = S.T("tagline"),
                 ForeColor = Color.FromArgb(110, 80, 60), AutoSize = true, Location = new Point(112, 64),
             };
-            string body = string.Format(S.T("help_body"), Settings.KeyLabel(Settings.KeyConvert), Settings.KeyLabel(Settings.KeyTools), Settings.KeyLabel(Settings.KeyActions));
-            var text = new Label { Text = body, Location = new Point(24, 112), Size = new Size(572, 340), ForeColor = Color.FromArgb(50, 34, 24) };
+            string body = string.Format(S.T("help_body"), Settings.KeyLabel(Settings.KeyConvert), Settings.KeyLabel(Settings.KeyTools), Settings.KeyLabel(Settings.KeyActions))
+                + "\n\n" + S.T("help_more");
+            // the text decides the window height (long languages wrap more)
+            int textH = TextRenderer.MeasureText(body, Font, new Size(572, 0), TextFormatFlags.WordBreak).Height + 8;
+            ClientSize = new Size(620, 112 + textH + 72);
+            var text = new Label { Text = body, Location = new Point(24, 112), Size = new Size(572, textH), ForeColor = Color.FromArgb(50, 34, 24) };
             var ok = new Button
             {
-                Text = S.T("help_close"), Size = new Size(120, 36), Location = new Point(476, 466),
+                Text = S.T("help_close"), Size = new Size(120, 36), Location = new Point(476, 112 + textH + 18),
                 BackColor = Color.FromArgb(255, 122, 36), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
             };
             ok.FlatAppearance.BorderSize = 0;
             ok.Click += (s, e) => Close();
-            Controls.AddRange(new Control[] { logo, title, sub, text, ok });
+            // the settings are one click away from the help too (the tray icon is often hidden in the overflow)
+            var set = new Button
+            {
+                Text = S.T("tray_settings"), Size = new Size(140, 36), Location = new Point(324, 112 + textH + 18),
+                BackColor = Color.White, ForeColor = Color.FromArgb(232, 96, 16), FlatStyle = FlatStyle.Flat,
+            };
+            set.FlatAppearance.BorderColor = Color.FromArgb(255, 122, 36);
+            set.Click += (s, e) => { Close(); if (Catalog.OpenSettings != null) Catalog.OpenSettings(); };
+            Controls.AddRange(new Control[] { logo, title, sub, text, set, ok });
             AcceptButton = ok;
         }
     }
@@ -378,7 +476,7 @@ namespace Klementina
 
         static Label Text0(string t, int x, int y, int w = 0, int h = 0)
         {
-            var l = new Label { Text = t, Location = new Point(x, y), ForeColor = Theme.Ink, BackColor = Theme.Card };
+            var l = new Label { Text = t, UseMnemonic = false, Location = new Point(x, y), ForeColor = Theme.Ink, BackColor = Theme.Card };
             if (w > 0) { l.AutoSize = false; l.Size = new Size(w, h > 0 ? h : 24); l.TextAlign = ContentAlignment.MiddleLeft; }
             else l.AutoSize = true;
             return l;
@@ -410,7 +508,7 @@ namespace Klementina
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(Margin0 * 2 + Col * 2 + Gap, 566);
+            ClientSize = new Size(Margin0 * 2 + Col * 2 + Gap, 566 + 124 + 106);
             BackColor = Theme.Page;
             Icon = Art.AppIcon(32);
             Ui.ApplyDirection(this);
@@ -454,10 +552,9 @@ namespace Klementina
             // ---- keyboard ----
             var keyboard = new CardPanel(S.T("sec_keyboard")) { Location = new Point(x2, Top0), Size = new Size(Col, 222) };
             var hk = Toggle(keyboard, S.T("set_hotkey"), Settings.HotkeyEnabled, 48, 44);
-            keyboard.Controls.Add(Text0(S.T("set_hotkey_letter"), 18, 104));
-            var letter = Combo(Col - 18 - 130, 100, 130);
-            letter.Items.AddRange(Settings.HotkeyLetters.Select(l => (object)("Ctrl+Alt+" + l)).ToArray());
-            letter.SelectedIndex = Math.Max(0, Array.IndexOf(Settings.HotkeyLetters, Settings.HotkeyLetter));
+            keyboard.Controls.Add(Text0(S.T("hk_wheel"), 18, 104));
+            // click the box and press any combination
+            var letter = new HotkeyBox { Default = Settings.DefWheel, Value = Settings.HotkeyWheel, Location = new Point(Col - 18 - 150, 100), Size = new Size(150, 30) };
             letter.Enabled = hk.Checked;
             hk.CheckedChanged += (s, e) => letter.Enabled = hk.Checked;
             keyboard.Controls.Add(letter);
@@ -491,6 +588,64 @@ namespace Klementina
             chips.Controls.Add(new StatusChip("Edge", Engines.Edge != null));
             engines.Controls.Add(chips);
 
+            // ---- screen tools and updates ----
+            int full = Col * 2 + Gap, third = (full - 36) / 3;
+            Func<CardPanel, int, int, int, string, bool, ToggleSwitch> toggleIn = (card, col, cols, y, text, value) =>
+            {
+                if (S.Rtl) col = cols - 1 - col;   // the card isn't mirrored: start from the right in Arabic
+                int w = (full - 36) / cols, tx = 18 + col * w;
+                var t = new ToggleSwitch { Location = new Point(tx, y + 10), Checked = value, AccessibleName = text };
+                var l = Text0(text, tx + 56, y, w - 64, 46);
+                l.Cursor = Cursors.Hand;
+                l.Click += (s, e) => { t.Focus(); t.Checked = !t.Checked; };
+                card.Controls.Add(t);
+                card.Controls.Add(l);
+                return t;
+            };
+            int screenTop = Top0 + 182 + 14 + 178 + 14;
+            var screen = new CardPanel(S.T("sec_screen")) { Location = new Point(x1, screenTop), Size = new Size(full, 216) };
+            var screenKeys = toggleIn(screen, 0, 3, 48, S.T("set_screen_keys"), Settings.ScreenKeys);
+            var updates = toggleIn(screen, 1, 3, 48, S.T("set_updates"), Settings.CheckUpdates);
+            // the rest (every shortcut, the microphone, the video size, the folders) in a window of its own
+            var more = Theme.MakeButton(S.T("set_screen_more"), false);
+            more.UseMnemonic = false;
+            more.Size = new Size(third - 24, 36);
+            more.Location = new Point(S.Rtl ? 18 : full - 18 - more.Width, 52);
+            more.Click += (s, e) =>
+            {
+                if (letter.Value.Length > 0) Settings.HotkeyWheel = letter.Value;   // what the box shows now goes over
+                using (var f = new ScreenSettingsForm())
+                {
+                    f.Saved += () => { if (Saved != null) Saved(); };
+                    f.ShowDialog(this);
+                }
+                letter.Value = Settings.HotkeyWheel;
+            };
+            screen.Controls.Add(more);
+
+            // recording: quality, frames per second and the pointer
+            Func<int, string, ComboBox> comboIn = (col, text) =>
+            {
+                if (S.Rtl) col = 2 - col;
+                int tx = 18 + col * third;
+                var l = Text0(text, tx, 104, third - 24, 22);
+                l.ForeColor = Theme.Muted;
+                screen.Controls.Add(l);
+                var c = Combo(tx, 128, third - 24);
+                screen.Controls.Add(c);
+                return c;
+            };
+            var recQuality = comboIn(0, S.T("rec_quality"));
+            recQuality.Items.AddRange(new object[] { S.T("rec_q_high"), S.T("rec_q_medium"), S.T("rec_q_small") });
+            recQuality.SelectedIndex = Math.Max(0, Array.IndexOf(Settings.RecordQualities, Settings.RecordQuality));
+            var recFps = comboIn(1, S.T("rec_fps"));
+            recFps.Items.AddRange(Settings.RecordFpsChoices.Select(f => (object)(f + " FPS")).ToArray());
+            recFps.SelectedIndex = Math.Max(0, Array.IndexOf(Settings.RecordFpsChoices, Settings.RecordFps));
+            var mic = toggleIn(screen, 2, 3, 110, S.T("set_mic"), Settings.RecordMic);
+            var recCursor = toggleIn(screen, 0, 3, 162, S.T("rec_cursor"), Settings.RecordCursor);
+            var recHalo = toggleIn(screen, 1, 3, 162, S.T("rec_halo"), Settings.RecordHalo);
+            var recClicks = toggleIn(screen, 2, 3, 162, S.T("rec_clicks"), Settings.RecordClicks);
+
             // ---- footer ----
             var footer = new Panel { Dock = DockStyle.Bottom, Height = 66, BackColor = Theme.FooterBack };
             var save = Theme.MakeButton(S.T("set_save"), true);
@@ -505,13 +660,23 @@ namespace Klementina
                 Settings.Lang = S.Languages[Math.Max(0, lang.SelectedIndex)][0];
                 Settings.DragEnabled = drag.Checked;
                 Settings.HotkeyEnabled = hk.Checked;
-                Settings.HotkeyLetter = Settings.HotkeyLetters[Math.Max(0, letter.SelectedIndex)];
+                var others = new[] { Settings.HotkeyShot, Settings.HotkeyRecord, Settings.HotkeyText };
+                if (letter.Value.Length > 0 && others.Any(o => Hotkey.Same(o, letter.Value))) { MessageBox.Show(this, S.T("hk_dup") + "\n" + letter.Value, Text); return; }
+                Settings.HotkeyWheel = letter.Value;
                 Settings.KeyConvert = keyNames[kc.SelectedIndex];
                 Settings.KeyTools = keyNames[kt.SelectedIndex];
                 Settings.KeyActions = keyNames[ka.SelectedIndex];
                 Settings.JpegQuality = q.Value;
                 Settings.FfmpegPath = ff.Text.Trim();
                 try { Settings.StartWithWindows = startup.Checked; } catch { }
+                Settings.ScreenKeys = screenKeys.Checked;
+                Settings.RecordMic = mic.Checked;
+                Settings.CheckUpdates = updates.Checked;
+                Settings.RecordQuality = Settings.RecordQualities[Math.Max(0, recQuality.SelectedIndex)];
+                Settings.RecordFps = Settings.RecordFpsChoices[Math.Max(0, recFps.SelectedIndex)];
+                Settings.RecordCursor = recCursor.Checked;
+                Settings.RecordHalo = recHalo.Checked;
+                Settings.RecordClicks = recClicks.Checked;
                 Settings.Save();
                 if (Saved != null) Saved();
                 Close();
@@ -519,7 +684,7 @@ namespace Klementina
             footer.Controls.Add(save);
             footer.Controls.Add(cancel);
 
-            Controls.AddRange(new Control[] { general, output, keyboard, engines, footer, header });
+            Controls.AddRange(new Control[] { general, output, keyboard, engines, screen, footer, header });
             AcceptButton = save; CancelButton = cancel;
             ActiveControl = save;      // no blue selection sitting in the first box
             // the coordinates above are 96-DPI pixels: scale them to the screen once, before the window exists (fonts

@@ -58,11 +58,11 @@ namespace Klementina
                 using (var b = new LinearGradientBrush(r, Warm1, Warm2, 0f)) e.Graphics.FillRectangle(b, r);
             };
             var logo = new PictureBox { Image = Art.Fruit(56), Size = new Size(56, 56), Location = new Point(22, (height - 56) / 2), SizeMode = PictureBoxSizeMode.CenterImage, BackColor = Color.Transparent };
-            var t = new Label { Text = title, AutoSize = true, Location = new Point(90, subtitle == null ? (height - 32) / 2 : 18), Font = HeaderTitle, ForeColor = Ink, BackColor = Color.Transparent };
+            var t = new Label { Text = title, UseMnemonic = false, AutoSize = true, Location = new Point(90, subtitle == null ? (height - 32) / 2 : 18), Font = HeaderTitle, ForeColor = Ink, BackColor = Color.Transparent };
             header.Controls.Add(logo);
             header.Controls.Add(t);
             if (subtitle != null)
-                header.Controls.Add(new Label { Text = subtitle, AutoSize = true, Location = new Point(93, 54), ForeColor = Color.FromArgb(96, 58, 30), BackColor = Color.Transparent });
+                header.Controls.Add(new Label { Text = subtitle, UseMnemonic = false, AutoSize = true, Location = new Point(93, 54), ForeColor = Color.FromArgb(96, 58, 30), BackColor = Color.Transparent });
             return header;
         }
     }
@@ -76,7 +76,7 @@ namespace Klementina
             BackColor = Theme.Page;
             Padding = new Padding(18, 14, 18, 14);
             if (title != null)
-                Controls.Add(new Label { Text = title, AutoSize = true, Location = new Point(18, 14), Font = Theme.CardTitle, ForeColor = Theme.Accent, BackColor = Theme.Card });
+                Controls.Add(new Label { Text = title, UseMnemonic = false, AutoSize = true, Location = new Point(18, 14), Font = Theme.CardTitle, ForeColor = Theme.Accent, BackColor = Theme.Card });
         }
 
         protected override void OnPaint(PaintEventArgs e)
