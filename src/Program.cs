@@ -77,6 +77,7 @@ namespace Klementina
         int jobs;
         string lastOutput, lastLink;
         Action lastClick;
+        readonly Icon plainIcon = Art.AppIcon(32), recordingIcon = Art.RecordingIcon(32);
         bool outsideDown;   // empty wheel: a press outside it may be the start of a drag onto it
 
         public App()
@@ -84,7 +85,7 @@ namespace Klementina
             ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             SynchronizationContext.SetSynchronizationContext(ui);
 
-            tray.Icon = Art.AppIcon(32);
+            tray.Icon = plainIcon;
             tray.Visible = true;
             tray.BalloonTipClicked += (s, e) =>
             {
@@ -92,7 +93,7 @@ namespace Klementina
                 else if (lastLink != null) { try { Process.Start(lastLink); } catch { } }
                 else if (lastOutput != null) Ui.RevealPath(lastOutput);
             };
-            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowHelp(); };
+            tray.MouseClick += (s, e) => { if (e.Button != MouseButtons.Left) return; if (ScreenTools.Recording) RunScreen(ScreenTools.ToggleRecording); else ShowHelp(); };
             BuildMenu();
             Catalog.OpenSettings = ShowSettings;   // the wheel and the help window open the settings too
 
@@ -182,7 +183,9 @@ namespace Klementina
 
         void UpdateTray()
         {
-            string t = jobs > 0 ? S.T("working") : paused ? S.T("paused") : S.T("tray_tip");
+            bool rec = ScreenTools.Recording;      // the icon shows it, and a click on it stops the recording
+            tray.Icon = rec ? recordingIcon : plainIcon;
+            string t = rec ? S.T("stop_record") + (Settings.ScreenKeys && Settings.HotkeyRecord.Length > 0 ? "  " + Settings.HotkeyRecord : "") : jobs > 0 ? S.T("working") : paused ? S.T("paused") : S.T("tray_tip");
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 

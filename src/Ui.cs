@@ -459,6 +459,25 @@ namespace Klementina
             using (var b = Fruit(size)) return Icon.FromHandle(b.GetHicon());
         }
 
+        /// The tangerine with a red dot: a recording is running.
+        public static Bitmap RecordingFruit(int size)
+        {
+            var b = Fruit(size);
+            using (var g = Hq(b))
+            {
+                float d = size * 0.5f, at = size - d - 0.5f;
+                using (var edge = new SolidBrush(Color.White)) g.FillEllipse(edge, at, at, d, d);
+                float t = Math.Max(1, size * 0.05f);
+                using (var red = new SolidBrush(Color.FromArgb(225, 30, 30))) g.FillEllipse(red, at + t, at + t, d - 2 * t, d - 2 * t);
+            }
+            return b;
+        }
+
+        public static Icon RecordingIcon(int size)
+        {
+            using (var b = RecordingFruit(size)) return Icon.FromHandle(b.GetHicon());
+        }
+
         // ---------------- installer artwork ----------------
 
         static readonly Color Ember = Color.FromArgb(255, 112, 32), Peel = Color.FromArgb(255, 166, 77);

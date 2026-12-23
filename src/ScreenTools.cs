@@ -302,7 +302,9 @@ namespace Klementina
     }
 
     /// One screen recording: FFmpeg grabs the area (with the pointer) and the microphone, a small bar shows the time
-    /// and a Stop button, and an outline marks the area. Neither the bar nor the outline is in the video.
+    /// and a Stop button, and an outline marks the area. Both stand outside the area, so neither is in the video. When
+    /// the area fills the screen there is no such place: the bar is then hidden from recordings, or, next to NVIDIA's
+    /// recorder (it stops as soon as a hidden window opens), left out: a short notice first, a red dot on the tray icon.
     class ScreenRecorder
     {
         public event Action Finished;
@@ -312,6 +314,7 @@ namespace Klementina
         double videoStart, micStart;   // when the first picture and the first sound were taken (seconds on the Stopwatch clock)
         RecordBar bar;
         RecordOutline outline;
+        RecordNotice notice;
         CursorHalo halo;
         readonly StringBuilder log = new StringBuilder();
         bool stopping, withMic;
@@ -328,6 +331,16 @@ namespace Klementina
 
         public void Start()
         {
+            Point at;
+            if (RecordBar.Place(area, out at) || !NvidiaRecorder.Present) { Begin(); return; }
+            // the notice is gone before the first picture is taken
+            notice = new RecordNotice(area);
+            notice.FormClosed += (s, e) => { notice = null; if (!stopping) Begin(); };
+            notice.Show();
+        }
+
+        void Begin()
+        {
             string mic = Settings.RecordMic ? Microphone.DshowName(Settings.RecordMicName) : null;
             // The microphone is recorded by an FFmpeg of its own. In one process FFmpeg holds the pictures back until the
             // sound catches up, and Windows hands the sound over in half-second pieces: the video froze twice a second.
@@ -341,8 +354,13 @@ namespace Klementina
             started = DateTime.Now;
             outline = new RecordOutline(area);
             outline.Show();
-            bar = new RecordBar(area, () => started, Stop);
-            bar.Show();
+            Point at;
+            bool outside = RecordBar.Place(area, out at);
+            if (outside || !NvidiaRecorder.Present)
+            {
+                bar = new RecordBar(at, !outside, () => started, Stop);
+                bar.Show();
+            }
             // the yellow circle and click rings are real windows, so the recording sees them
             if (Settings.RecordHalo || Settings.RecordClicks)
             {
@@ -458,7 +476,7 @@ namespace Klementina
             });
             if (p.WaitForExit(1200)) { p.Dispose(); return false; }
             ff = p;
-            ff.Exited += (s, e) => { if (!stopping && bar != null) bar.BeginInvoke(new Action(Stop)); };
+            ff.Exited += (s, e) => { var o = outline; if (!stopping && o != null) try { o.BeginInvoke(new Action(Stop)); } catch (InvalidOperationException) { } };
             return true;
         }
 
@@ -530,14 +548,21 @@ namespace Klementina
             lock (log) err = log.ToString().Trim();
             var lines = err.Split('\n');
             Cleanup();
-            Say(S.T("failed"), lines.Length > 0 && lines[lines.Length - 1].Length > 0 ? lines[lines.Length - 1] : "FFmpeg", true);
             if (Finished != null) Finished();
+            Say(S.T("failed"), lines.Length > 0 && lines[lines.Length - 1].Length > 0 ? lines[lines.Length - 1] : "FFmpeg", true);
         }
 
         public void Stop()
         {
             if (stopping) return;
             stopping = true;
+            if (notice != null)      // stopped before it began
+            {
+                notice.Close();
+                Cleanup();
+                if (Finished != null) Finished();
+                return;
+            }
             if (bar != null) { bar.Close(); bar = null; }
             if (outline != null) { outline.Close(); outline = null; }
             if (halo != null) { halo.Close(); halo = null; }
@@ -624,6 +649,69 @@ namespace Klementina
         public static void Apply(IntPtr h) { try { SetWindowDisplayAffinity(h, 0x11); } catch { } }
     }
 
+    /// NVIDIA's own recorder (NVIDIA App, or GeForce Experience before it). It refuses to record the desktop, and ends
+    /// a recording under way, while any window on the screen is hidden from recordings.
+    static class NvidiaRecorder
+    {
+        internal static bool? Pretend;   // self-test
+
+        public static bool Present
+        {
+            get
+            {
+                if (Pretend.HasValue) return Pretend.Value;
+                foreach (var name in new[] { "NVIDIA Overlay", "NVIDIA Share" })
+                {
+                    var found = Process.GetProcessesByName(name);
+                    foreach (var p in found) p.Dispose();
+                    if (found.Length > 0) return true;
+                }
+                return false;
+            }
+        }
+    }
+
+    /// Shown for a moment before a recording that has no bar: how to stop it.
+    class RecordNotice : Form
+    {
+        readonly System.Windows.Forms.Timer end = new System.Windows.Forms.Timer { Interval = 2200 };
+        readonly string keys = Settings.ScreenKeys ? Settings.HotkeyRecord : "";
+        static readonly Font Big = new Font("Segoe UI Semibold", 13f);
+
+        public RecordNotice(Rectangle area)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(30, 22, 16);
+            int text = Math.Max(TextRenderer.MeasureText(S.T("stop_record"), Big).Width, TextRenderer.MeasureText(keys, Big).Width);
+            Size = new Size(text + 110, 84);
+            var scr = Screen.FromRectangle(area).WorkingArea;
+            Location = new Point(scr.X + (scr.Width - Width) / 2, scr.Y + 24);
+            using (var gp = Theme.Round(new RectangleF(0, 0, Width, Height), 16)) Region = new Region(gp);
+            // out of sight first: Windows fades a closing window out, and the recording would open with it
+            end.Tick += (s, e) => { if (Opacity > 0) { Opacity = 0; end.Interval = 300; } else Close(); };
+            end.Start();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void Dispose(bool disposing) { if (disposing) end.Dispose(); base.Dispose(disposing); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int icon = S.Rtl ? Width - 70 : 18;
+            using (var b = Art.RecordingFruit(52)) g.DrawImage(b, icon, 16, 52, 52);
+            var side = new Rectangle(S.Rtl ? 16 : 82, 0, Width - 98, Height);
+            var f = TextFormatFlags.NoPadding | (S.Rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter;
+            var top = keys.Length > 0 ? new Rectangle(side.X, 10, side.Width, 34) : side;
+            TextRenderer.DrawText(g, S.T("stop_record"), Big, top, Color.White, f | (S.Rtl ? TextFormatFlags.RightToLeft : 0));
+            if (keys.Length > 0) TextRenderer.DrawText(g, keys, Big, new Rectangle(side.X, 42, side.Width, 32), Theme.Warm1, f);
+        }
+    }
+
     /// The small bar during a recording: a red dot, the time, and Stop.
     class RecordBar : Form
     {
@@ -631,7 +719,35 @@ namespace Klementina
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 250 };
         readonly Label time;
 
-        public RecordBar(Rectangle area, Func<DateTime> started, Action stop)
+        static readonly Size BarSize = new Size(210, 44);
+
+        /// A place on the screen outside the recorded area: above it, below, beside it, or on another screen.
+        /// False when there is none; at is then the top of the screen, over the area.
+        public static bool Place(Rectangle area, out Point at)
+        {
+            var scr = Screen.FromRectangle(area).WorkingArea;
+            var keep = Rectangle.Inflate(area, 4, 4);
+            int w = BarSize.Width, h = BarSize.Height;
+            int x = Math.Max(scr.Left, Math.Min(scr.Right - w, area.X + (area.Width - w) / 2));
+            int y = Math.Max(scr.Top, Math.Min(scr.Bottom - h, area.Y));
+            var spots = new List<Point>
+            {
+                new Point(x, area.Y - h - 8), new Point(x, area.Bottom + 8),
+                new Point(area.Right + 8, y), new Point(area.X - w - 8, y),
+            };
+            foreach (var other in Screen.AllScreens)
+                spots.Add(new Point(other.WorkingArea.X + (other.WorkingArea.Width - w) / 2, other.WorkingArea.Y + 8));
+            foreach (var p in spots)
+            {
+                at = p;
+                var r = new Rectangle(p, BarSize);
+                if (!r.IntersectsWith(keep) && Array.Exists(Screen.AllScreens, s => s.WorkingArea.Contains(r))) return true;
+            }
+            at = new Point(x, scr.Top + 8);
+            return false;
+        }
+
+        public RecordBar(Point at, bool hide, Func<DateTime> started, Action stop)
         {
             this.started = started;
             FormBorderStyle = FormBorderStyle.None;
@@ -639,11 +755,8 @@ namespace Klementina
             TopMost = true;
             ShowInTaskbar = false;
             BackColor = Color.FromArgb(30, 22, 16);
-            Size = new Size(210, 44);
-            var scr = Screen.FromRectangle(area).WorkingArea;
-            int y = area.Y - Height - 8 >= scr.Top ? area.Y - Height - 8 : Math.Min(scr.Bottom - Height - 8, area.Bottom + 8);
-            if (area.Y <= scr.Top + 4 && area.Bottom >= scr.Bottom - 4) y = scr.Top + 8;      // whole screen: on top of it
-            Location = new Point(Math.Max(scr.Left, Math.Min(scr.Right - Width, area.X + (area.Width - Width) / 2)), Math.Max(scr.Top, y));
+            Size = BarSize;
+            Location = at;
 
             var dot = new Panel { Size = new Size(12, 12), Location = new Point(16, 16), BackColor = Color.FromArgb(230, 40, 40) };
             using (var gp = new GraphicsPath()) { gp.AddEllipse(0, 0, 12, 12); dot.Region = new Region(gp); }
@@ -660,7 +773,7 @@ namespace Klementina
                 dot.Visible = t.Milliseconds < 600;   // gentle blink
             };
             tick.Start();
-            HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
+            if (hide) HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
             using (var gp = Theme.Round(new RectangleF(0, 0, Width, Height), 12)) Region = new Region(gp);
         }
 
@@ -668,7 +781,7 @@ namespace Klementina
         protected override void Dispose(bool disposing) { if (disposing) tick.Dispose(); base.Dispose(disposing); }
     }
 
-    /// A thin outline around the area being recorded; clicks go through it.
+    /// A thin outline just outside the area being recorded; clicks go through it.
     class RecordOutline : Form
     {
         public RecordOutline(Rectangle area)
@@ -680,7 +793,6 @@ namespace Klementina
             Bounds = Rectangle.Inflate(area, 3, 3);
             BackColor = Color.Magenta;
             TransparencyKey = Color.Magenta;
-            HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
         }
 
         protected override CreateParams CreateParams

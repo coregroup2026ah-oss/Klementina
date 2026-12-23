@@ -56,6 +56,22 @@ namespace Klementina
             return file;
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
+
+        /// Next to NVIDIA's recorder a whole-screen recording begins when its notice has gone.
+        static void AfterNotice()
+        {
+            while (Application.OpenForms.Cast<Form>().Any(f => f is RecordNotice)) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+        }
+
+        /// How many of this program's open windows are hidden from recordings.
+        static int HiddenWindows()
+        {
+            int n = 0; uint a;
+            foreach (Form f in Application.OpenForms) if (f.IsHandleCreated && GetWindowDisplayAffinity(f.Handle, out a) && a != 0) n++;
+            return n;
+        }
+
         static void CodesAndMarks(string dir)
         {
             Func<string, string> read = f => ImageOps.ReadCodes(new List<string> { f }).ClipboardText;
@@ -191,6 +207,7 @@ namespace Klementina
                 Ops.TryDelete(args[1]);
                 var rc = new ScreenRecorder(where, args[1]);
                 rc.Start();
+                AfterNotice();
                 var rsw = System.Diagnostics.Stopwatch.StartNew();
                 while (rsw.Elapsed.TotalSeconds < double.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture)) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
                 rc.Stop();
@@ -368,6 +385,58 @@ namespace Klementina
                 check("recording", File.Exists(video) && new FileInfo(video).Length > 10000 && probe.Contains("640x360"),
                       (File.Exists(video) ? Ops.Size(new FileInfo(video).Length) : "missing") + "  audio=" + probe.Contains("Audio:") + "  " + ScreenRecorder.LastMessage);
 
+                // 3b. windows hidden from recordings end NVIDIA's own recording: none beside an area, none next to NVIDIA
+                var full = Screen.PrimaryScreen.Bounds;
+                foreach (var c in new[] { new { Name = "area", Area = new Rectangle(300, 200, 640, 360), Nvidia = false, Bar = true, Hidden = 0 },
+                                          new { Name = "whole screen", Area = full, Nvidia = false, Bar = true, Hidden = 1 },
+                                          new { Name = "whole screen beside NVIDIA", Area = full, Nvidia = true, Bar = false, Hidden = 0 } })
+                {
+                    if (Screen.AllScreens.Length > 1 && c.Area == full) continue;
+                    NvidiaRecorder.Pretend = c.Nvidia;
+                    string v2 = Path.Combine(od, "beside-" + c.Name.Replace(' ', '-') + ".mp4");
+                    Ops.TryDelete(v2);
+                    var r2 = new ScreenRecorder(c.Area, v2);
+                    r2.Start();
+                    int hidden = 0; bool barSeen = false, noticeSeen = false;
+                    sw.Restart();
+                    while (sw.ElapsedMilliseconds < 5000)
+                    {
+                        Application.DoEvents(); System.Threading.Thread.Sleep(20);
+                        hidden = Math.Max(hidden, HiddenWindows());
+                        foreach (Form f in Application.OpenForms) { barSeen |= f is RecordBar; noticeSeen |= f is RecordNotice; }
+                    }
+                    r2.Stop();
+                    NvidiaRecorder.Pretend = null;
+                    double dark = 0;
+                    if (!c.Bar && File.Exists(v2))   // the first picture: the notice's own colour where it stood
+                    {
+                        string first = Path.Combine(od, "first.png"), fl;
+                        Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -y -i " + Ops.Q(v2) + " -frames:v 1 " + Ops.Q(first), out fl);
+                        using (var fb = new Bitmap(first))
+                            for (int x = -60; x < 60; x++) { var q = fb.GetPixel(fb.Width / 2 + x, 24 + 6); if (Math.Abs(q.R - 30) < 5 && Math.Abs(q.G - 22) < 5 && Math.Abs(q.B - 16) < 5) dark++; }
+                    }
+                    check("recording windows: " + c.Name, dark < 20 && hidden == c.Hidden && barSeen == c.Bar && noticeSeen == !c.Bar && File.Exists(v2),
+                          "hidden=" + hidden + " bar=" + barSeen + " notice=" + noticeSeen + " in video=" + dark + " " + ScreenRecorder.LastMessage);
+                }
+                NvidiaRecorder.Pretend = true;
+                bool ended = false;
+                var r3 = new ScreenRecorder(full, Path.Combine(od, "never.mp4"));
+                r3.Finished += () => ended = true;
+                r3.Start(); Application.DoEvents(); r3.Stop(); Application.DoEvents();
+                NvidiaRecorder.Pretend = null;
+                check("stopped during the notice", ended && !File.Exists(Path.Combine(od, "never.mp4")) && !Application.OpenForms.Cast<Form>().Any(f => f is RecordNotice || f is RecordOutline), "");
+                foreach (var lang in new[] { "ar", "en" })
+                {
+                    Settings.Lang = lang;
+                    using (var n = new RecordNotice(full))
+                    {
+                        n.Show(); Application.DoEvents();
+                        using (var b = new Bitmap(n.Width, n.Height)) { n.DrawToBitmap(b, new Rectangle(Point.Empty, n.Size)); b.Save(Path.Combine(od, "notice-" + lang + ".png"), ImageFormat.Png); }
+                    }
+                }
+                Settings.Lang = "ar";
+                using (var ri = Art.RecordingFruit(32)) ri.Save(Path.Combine(od, "tray-recording.png"), ImageFormat.Png);
+
                 // 4. PDF lock / unlock
                 string pdf = Path.Combine(od, "lock-test.pdf");
                 File.Copy(args[2], pdf, true);
@@ -441,6 +510,7 @@ namespace Klementina
                 mover.Show();
                 var rec2 = new ScreenRecorder(scrb, fastVideo);
                 rec2.Start();
+                AfterNotice();
                 sw = System.Diagnostics.Stopwatch.StartNew();
                 int step = 0;
                 using (var mg = mover.CreateGraphics())
