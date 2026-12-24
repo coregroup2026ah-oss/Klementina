@@ -29,6 +29,7 @@ namespace Klementina
             public string Image;                // a picture inside a table cell
             public double ImageW, ImageH;
             public double Rise;                 // raised (+) or lowered (-) from the line, in points (x², footnote marks)
+            public int Dir;                     // in a right-to-left line: 1 = right to left, 2 = left to right (a number, a date, a link, a formula)
         }
 
         public class Block
@@ -139,6 +140,7 @@ namespace Klementina
             public List<Run> Runs;
             public bool Rtl;
             public double Left, Right, Baseline, Size;
+            public List<double> Widths;     // on the page, in reading order: a word, the gap after it, the next word …
         }
 
         public class ExactPage
@@ -146,6 +148,7 @@ namespace Klementina
             public double X0, Y0, Width, Height;
             public List<ExactLine> Lines = new List<ExactLine>();
             public bool HasText;
+            public List<RectangleF> Drawn = new List<RectangleF>();   // formulas that no line of text can hold: they stay in the page's picture
         }
 
         /// For a copy that looks exactly like the PDF: every text line with its position, fonts and colours, and a
@@ -176,7 +179,7 @@ namespace Klementina
                         var content = doc.PageContent((string)page["object"]);
                         var m = content.Media;
                         ep.X0 = m.X; ep.Y0 = m.Y; ep.Width = m.Width; ep.Height = m.Height;
-                        ep.Lines = ExactLines(content.Glyphs);
+                        ep.Lines = ExactLines(content.Glyphs, ep.Drawn);
                         ep.HasText = content.Glyphs.Sum(g => g.Text.Count(char.IsLetterOrDigit)) >= 3;
                         foreach (var c in (object[])page["contents"]) streams.Add((string)c);
                         CollectForms(doc, doc.Dict((string)page["object"]), streams, 0);
@@ -289,7 +292,7 @@ namespace Klementina
 
         /// Lines of a page for the exact layout: grouped by baseline, in reading order, with raised/lowered bits
         /// (superscripts) kept as such.
-        static List<ExactLine> ExactLines(List<Glyph> all)
+        static List<ExactLine> ExactLines(List<Glyph> all, List<RectangleF> drawn)
         {
             var glyphs = all.Where(g => g.Text.Length > 0 && !g.Invisible).ToList();
             foreach (var g in glyphs) g.Text = Plain(g.Text.Replace((char)0xA0, ' '));
@@ -298,7 +301,7 @@ namespace Klementina
             for (int i = 0; i < lines.Count; i++)
             {
                 var small = lines[i];
-                var host = lines.Where(h => h != small && h.Size > small.Size * 1.15 && small.Y > h.Y - h.Size * 0.35 && small.Y < h.Y + h.Size * 0.75
+                var host = lines.Where(h => h != small && h.Size > small.Size * 1.15 && small.Y > h.Y - h.Size * (Subscript(small) ? 0.5 : 0.35) && small.Y < h.Y + h.Size * 0.75
                                             && small.Left < h.Right + h.Size && small.Right > h.Left - h.Size)
                                 .OrderBy(h => Math.Abs(h.Y - small.Y)).FirstOrDefault();
                 if (host == null) continue;
@@ -307,6 +310,8 @@ namespace Klementina
                 host.Left = Math.Min(host.Left, small.Left); host.Right = Math.Max(host.Right, small.Right);
                 lines.RemoveAt(i); i = -1;
             }
+            foreach (var l in lines) TakeFormulas(l, drawn);
+            lines.RemoveAll(l => l.Glyphs.Count == 0);
             int pageR = 0, pageL = 0;
             foreach (var g in glyphs) foreach (char c in g.Text) if (char.IsLetter(c)) { if (IsRtlChar(c)) pageR++; else pageL++; }
             bool pageRtl = pageR > pageL;
@@ -337,6 +342,20 @@ namespace Klementina
                 pc.Size = pc.Glyphs.Where(g => !g.Mark).Select(g => g.Size).DefaultIfEmpty(pc.Size).Max();
                 // spaces between the kept glyphs come back from the gaps in Logical
             }
+            // an index that hangs so low that it fell in with another line of its height goes back under its letters
+            for (int i = pieces.Count - 1; i >= 0; i--)
+            {
+                var small = pieces[i];
+                if (!Subscript(small)) continue;
+                var host = pieces.Where(h => h != small && h.Size > small.Size * 1.15 && h.Size < small.Size * 2.2 && small.Y < h.Y && small.Y > h.Y - h.Size * 0.5
+                                             && small.Left > h.Left && small.Left < h.Right + h.Size * 0.25 && !h.Glyphs.Any(g => IsRtlUnit(g.Text))
+                                             && !h.Glyphs.Any(g => small.Glyphs.Any(s => Math.Min(g.X + g.W, s.X + s.W) - Math.Max(g.X, s.X) > s.W * 0.5)))
+                                 .OrderBy(h => h.Y - small.Y).FirstOrDefault();
+                if (host == null) continue;
+                host.Glyphs = host.Glyphs.Concat(small.Glyphs).OrderBy(g => g.X).ToList();
+                host.Right = Math.Max(host.Right, small.Right);
+                pieces.RemoveAt(i);
+            }
             foreach (var l in pieces)
             {
                 if (!l.Glyphs.Any(g => g.Text.Trim().Length > 0)) continue;
@@ -346,12 +365,68 @@ namespace Klementina
                 // the baseline most of the line's characters sit on
                 double baseline = l.Glyphs.Where(g => g.Text.Trim().Length > 0).GroupBy(g => Math.Round(g.Y * 2) / 2)
                                    .OrderByDescending(gr => gr.Sum(x => x.Text.Length)).First().Key;
-                var runs = Logical(l.Glyphs, rtl, baseline);
+                var widths = new List<double>();
+                var runs = Logical(l.Glyphs, rtl, baseline, widths);
                 TrimRuns(runs);
                 if (runs.Count == 0) continue;
-                result.Add(new ExactLine { Runs = runs, Rtl = rtl, Left = l.Left, Right = l.Right, Baseline = baseline, Size = l.Size });
+                result.Add(new ExactLine { Runs = runs, Rtl = rtl, Left = l.Left, Right = l.Right, Baseline = baseline, Size = l.Size, Widths = widths });
             }
             return result;
+        }
+
+        /// Only digits and signs: the 2 of H₂O, which can hang lower than other small text.
+        static bool Subscript(Line l)
+        {
+            return l.Glyphs.All(g => g.Text.All(c => !char.IsLetter(c))) && l.Glyphs.Any(g => g.Text.Any(char.IsDigit));
+        }
+
+        /// Takes formulas with parts on top of each other (a word above a reaction arrow, an index over an exponent)
+        /// out of the line and notes where they are: written as text their parts would come out one after the other.
+        /// The words around them stay text.
+        static void TakeFormulas(Line l, List<RectangleF> drawn)
+        {
+            var solid = l.Glyphs.Where(g => !g.Mark && !IsSpace(g) && g.Text.Trim().Length > 0).OrderBy(g => g.X).ToList();
+            Func<Glyph, bool> stacks = g => g.W > 0.5 && !IsRtlUnit(g.Text) && !g.Text.All(c => "_.\u2026-|\u00AF".IndexOf(c) >= 0);
+            var stacked = new HashSet<Glyph>();
+            for (int i = 0; i < solid.Count; i++)
+            {
+                var a = solid[i];
+                if (!stacks(a)) continue;
+                for (int j = i + 1; j < solid.Count && solid[j].X < a.X + a.W; j++)
+                {
+                    var b = solid[j];
+                    double over = Math.Min(a.X + a.W, b.X + b.W) - b.X;
+                    if (stacks(b) && Math.Abs(a.Y - b.Y) > Math.Max(a.Size, b.Size) * 0.12 && over > Math.Min(a.W, b.W) * 0.4) { stacked.Add(a); stacked.Add(b); }
+                }
+            }
+            if (stacked.Count == 0) return;
+
+            // words of the line, by the gaps between them
+            var words = new List<List<Glyph>>();
+            double end = 0;
+            foreach (var g in solid)
+            {
+                if (words.Count == 0 || g.X - end > Math.Max(g.Size, l.Size * 0.6) * 0.2 || IsRtlUnit(g.Text) != IsRtlUnit(words[words.Count - 1][0].Text)) { words.Add(new List<Glyph>()); end = g.X + g.W; }
+                words[words.Count - 1].Add(g);
+                end = Math.Max(end, g.X + g.W);
+            }
+            Func<List<Glyph>, bool> prose = w =>
+            {
+                string t = string.Concat(w.Select(g => g.Text)).Trim('.', ',', ';', ':', '(', ')');
+                return t.Length == 0 || IsRtlUnit(t) || (t.Length >= 2 && t.All(char.IsLower)) || (t.Length >= 4 && t.All(char.IsLetter));
+            };
+            var take = words.Select(w => w.Any(stacked.Contains)).ToList();
+            for (int i = 1; i < words.Count; i++) if (take[i - 1] && !prose(words[i])) take[i] = true;
+            for (int i = words.Count - 2; i >= 0; i--) if (take[i + 1] && !prose(words[i])) take[i] = true;
+            var gone = new HashSet<Glyph>(words.Where((w, i) => take[i]).SelectMany(w => w));
+            foreach (var g in gone)
+            {
+                bool plain = g.Text.All(char.IsLetterOrDigit);
+                double down = g.Size * (plain ? 0.28 : 0.4), up = g.Size * (plain ? 0.95 : 1.05), side = 0.5 + g.Size * 0.05;
+                drawn.Add(new RectangleF((float)(g.X - side), (float)(g.Y - down), (float)(g.W + 2 * side), (float)(up + down)));
+            }
+            l.Glyphs.RemoveAll(gone.Contains);
+            if (l.Glyphs.All(g => g.Text.Trim().Length == 0)) l.Glyphs.Clear();
         }
 
         // ================= PDF objects =================
@@ -564,6 +639,9 @@ namespace Klementina
                 var la = f.Unicode.Where(kv => kv.Value.Length == 2 && kv.Value[0] == lam && (kv.Value[1] == (char)0x0627 || kv.Value[1] == (char)0x0623 ||
                                                 kv.Value[1] == (char)0x0625 || kv.Value[1] == (char)0x0622)).ToList();
                 if (la.Count == 0) return;
+                // newer Word numbers the letters 1, 2, 3… in the order the text uses them: neighbours then say nothing,
+                // and a plain final lam would turn into a lam-alef ("السؤال" → "السؤالأ")
+                if (f.Unicode.Keys.Max() <= f.Unicode.Count * 1.5 + 8) return;
                 foreach (var kv in la)
                     foreach (int c in new[] { kv.Key - 1, kv.Key + 1 })
                     {
@@ -1157,9 +1235,12 @@ namespace Klementina
                     var trm = Matrix.Of(gs.Size * gs.Th, 0, 0, gs.Size, 0, gs.Rise) * tm * gs.Ctm;
                     double scaleX = Math.Sqrt(trm.A * trm.A + trm.B * trm.B) / Math.Max(1e-9, gs.Size * gs.Th);
                     double size = Math.Sqrt(trm.C * trm.C + trm.D * trm.D);
+                    // negative character spacing pulls the next glyph closer, it doesn't make this one narrower (Word draws
+                    // a stray space on top of a bracket or slash that way, which then looked like a gap: "( 6131)")
+                    double seen = (adv - Math.Min(0, gs.Tc) * gs.Th) * scaleX;
                     Func<string, Glyph> make = t => new Glyph
                     {
-                        Text = t, X = trm.E, Y = trm.F, W = adv * scaleX, Size = size, Bold = font.Bold || gs.Render == 2, Italic = font.Italic,
+                        Text = t, X = trm.E, Y = trm.F, W = seen, Size = size, Bold = font.Bold || gs.Render == 2, Italic = font.Italic,
                         Font = font.Family, Color = gs.Fill, Invisible = gs.Render == 3 || gs.Render == 7,
                     };
                     if (at != null)
@@ -1471,7 +1552,7 @@ namespace Klementina
                 if (joins)
                 {
                     var last = current.Runs.Count > 0 ? current.Runs[current.Runs.Count - 1] : null;
-                    current.Runs.Add(new Run { Text = " ", Font = last != null ? last.Font : "", Size = l.Size, Bold = last != null && last.Bold, Italic = last != null && last.Italic, Color = last != null ? last.Color : 0 });
+                    current.Runs.Add(new Run { Text = " ", Font = last != null ? last.Font : "", Size = l.Size, Bold = last != null && last.Bold, Italic = last != null && last.Italic, Color = last != null ? last.Color : 0, Dir = rtl ? 1 : 0 });
                     current.Runs.AddRange(lineRuns);
                     current.Bottom = bottom;
                     current.Lines.Add(l);
@@ -1936,10 +2017,10 @@ namespace Klementina
         }
 
         /// A unit of text in visual order with the glyph that gives it its look.
-        class Unit { public string T; public Glyph G; }
+        class Unit { public string T; public Glyph G; public bool Ltr; public double Gap; }
 
         /// Glyphs in page order (left to right) → runs in reading order, for a line whose base direction is given.
-        static List<Run> Logical(List<Glyph> visual, bool rtl, double baseline = double.NaN)
+        static List<Run> Logical(List<Glyph> visual, bool rtl, double baseline = double.NaN, List<double> widths = null)
         {
             // units: glyph texts left to right; spaces come from the gaps (Word also draws stray space glyphs on top of
             // punctuation, so the glyphs themselves are not trusted); accents join the letter they sit on
@@ -1975,7 +2056,7 @@ namespace Klementina
                 {
                     double end = last.X + last.W, gap = g.X - end, size = Math.Max(g.Size, last.Size);
                     // a real space glyph in the gap is a space however narrow; otherwise a visible gap makes one
-                    if (SpaceIn(spaceMids, end, g.X) ? gap > -size * 0.05 : gap > size * 0.2) units.Add(new Unit { T = " ", G = last });
+                    if (SpaceIn(spaceMids, end, g.X) ? gap > -size * 0.05 : gap > size * 0.2) units.Add(new Unit { T = " ", G = last, Gap = gap });
                 }
                 string marks;
                 units.Add(new Unit { T = g.Text + (attached.TryGetValue(g, out marks) ? marks : ""), G = g });
@@ -2001,40 +2082,122 @@ namespace Klementina
                     i = end + 1;
                 }
             }
+            if (widths != null)
+            {
+                // a word can be in two places on the page ("angleθ = 30" read right to left: the angle stands at the far
+                // end of the formula), so each part is measured on its own
+                double lo = double.MaxValue, hi = double.MinValue, sum = 0;
+                bool turned = false;
+                foreach (var u in ordered)
+                {
+                    if (u.T == " ")
+                    {
+                        widths.Add(sum + Math.Max(0, hi - lo)); widths.Add(Math.Max(0, u.Gap));
+                        lo = double.MaxValue; hi = double.MinValue; sum = 0;
+                        continue;
+                    }
+                    double from = u.G.X, to = from + u.G.W;
+                    if (hi > lo && (u.Ltr != turned || from > hi + u.G.Size * 0.6 || to < lo - u.G.Size * 0.6))
+                    {
+                        sum += hi - lo;
+                        lo = double.MaxValue; hi = double.MinValue;
+                    }
+                    turned = u.Ltr;
+                    lo = Math.Min(lo, from); hi = Math.Max(hi, to);
+                }
+                widths.Add(sum + Math.Max(0, hi - lo));
+            }
             var runs = ordered.Select(u => new Run
             {
                 Text = u.T, Font = u.G.Font, Size = Math.Round(u.G.Size * 2) / 2, Bold = u.G.Bold, Italic = u.G.Italic, Color = u.G.Color,
+                Dir = !rtl ? 0 : u.Ltr ? 2 : 1,
                 Rise = double.IsNaN(baseline) || Math.Abs(u.G.Y - baseline) < u.G.Size * 0.12 ? 0 : Math.Round((u.G.Y - baseline) * 2) / 2,
             }).ToList();
             MergeRuns(runs);
             foreach (var r in runs) r.Text = Collapse(r.Text);
-            FixPunctuation(runs);
+            if (widths == null) FixPunctuation(runs);      // an exact copy keeps the gaps as they are
             return runs;
         }
 
         /// Visual units of a right-to-left stretch → reading order: reverse it, then put Latin words and numbers back
-        /// in their own left-to-right order. Brackets need no mirroring: PDFs map them to the logical character.
+        /// in their own left-to-right order (those are marked Ltr). Brackets need no mirroring: PDFs map them to the
+        /// logical character, except around Latin text (see FixBrackets).
         static List<Unit> RtlOrder(List<Unit> visual)
         {
+            // f(x): brackets right after a Latin letter, with nothing Arabic inside, read left to right with it
+            var inLatin = new HashSet<Unit>();
+            for (int k = 1; k < visual.Count; k++)
+            {
+                if (visual[k].T != "(" || !IsLtrUnit(visual[k - 1].T) || !visual[k - 1].T.Any(char.IsLetter)) continue;
+                int depth = 0;
+                for (int m = k; m < visual.Count && !IsRtlUnit(visual[m].T); m++)
+                {
+                    if (visual[m].T == "(") depth++;
+                    else if (visual[m].T == ")" && --depth == 0) { inLatin.Add(visual[k]); inLatin.Add(visual[m]); break; }
+                }
+            }
+            Func<Unit, bool> ltr = x => IsLtrUnit(x.T) || inLatin.Contains(x);
             var u = new List<Unit>(visual);
             u.Reverse();
             var result = new List<Unit>();
             int i = 0;
             while (i < u.Count)
             {
-                if (!IsLtrUnit(u[i].T)) { result.Add(u[i]); i++; continue; }
+                // the slash that ends a link belongs to it
+                bool slash = u[i].T == "/" && (i == 0 || u[i - 1].T == " ") && i + 1 < u.Count && IsLtrUnit(u[i + 1].T) && u[i + 1].T.Any(char.IsLetter);
+                if (!slash && !ltr(u[i])) { result.Add(u[i]); i++; continue; }
                 int j = i, end = i;
-                while (j < u.Count && (IsLtrUnit(u[j].T) || IsWeak(u[j].T)))
+                while (j < u.Count && (ltr(u[j]) || IsWeak(u[j].T)))
                 {
-                    if (IsLtrUnit(u[j].T)) end = j;
+                    if (ltr(u[j])) end = j;
                     j++;
                 }
                 var run = u.GetRange(i, end - i + 1);
                 run.Reverse();
+                foreach (var x in run) x.Ltr = true;
                 result.AddRange(run);
                 i = end + 1;
             }
+            FixBrackets(result);
             return result;
+        }
+
+        /// Around Latin text in an Arabic line a PDF can give the brackets as they look instead of as they read, which
+        /// turns "(A)" into ")A(". A closing bracket with nothing open, followed by an opening one, is such a pair when
+        /// the spaces around it say so too.
+        static void FixBrackets(List<Unit> u)
+        {
+            foreach (var kind in new[] { "()", "[]" })
+            {
+                string open = kind.Substring(0, 1), close = kind.Substring(1);
+                var at = Enumerable.Range(0, u.Count).Where(i => !u[i].Ltr && (u[i].T == open || u[i].T == close)).ToList();
+                Func<int, bool> free = i => i < 0 || i >= u.Count || u[i].T == " ";
+                int depth = 0;
+                for (int k = 0; k < at.Count; k++)
+                {
+                    if (u[at[k]].T == open) { depth++; continue; }
+                    if (depth > 0) { depth--; continue; }
+                    if (k + 1 >= at.Count || u[at[k + 1]].T != open) continue;
+                    int a = at[k], b = at[k + 1];
+                    bool afterB = free(b + 1) || ".,:;\u060C\u061B\u061F".IndexOf(u[b + 1].T[0]) >= 0;
+                    bool wrong = (free(a - 1) && !free(a + 1)) || (!free(b - 1) && afterB);
+                    bool right = (!free(a - 1) && free(a + 1)) || (free(b - 1) && !afterB);
+                    if (!wrong || right) continue;
+                    u[a].T = open; u[b].T = close;
+                    k++;
+                }
+                // a bracket left without its other half: "word( next" closes there, " )word" opens
+                var alone = new Stack<int>();
+                var odd = new List<int>();
+                foreach (int i in at)
+                    if (u[i].T == open) alone.Push(i);
+                    else if (alone.Count > 0) alone.Pop();
+                    else odd.Add(i);
+                odd.AddRange(alone);
+                foreach (int i in odd)
+                    if (u[i].T == open && !free(i - 1) && free(i + 1)) u[i].T = close;
+                    else if (u[i].T == close && free(i - 1) && !free(i + 1)) u[i].T = open;
+            }
         }
 
         static bool IsRtlUnit(string u) { return u.Any(c => IsRtlChar(c) && !char.IsDigit(c)); }
@@ -2047,7 +2210,7 @@ namespace Klementina
 
         static bool SameLook(Run a, Run b)
         {
-            return a.Font == b.Font && Math.Abs(a.Size - b.Size) < 0.6 && a.Bold == b.Bold && a.Italic == b.Italic && a.Color == b.Color && Math.Abs(a.Rise - b.Rise) < 0.3;
+            return a.Font == b.Font && Math.Abs(a.Size - b.Size) < 0.6 && a.Bold == b.Bold && a.Italic == b.Italic && a.Color == b.Color && Math.Abs(a.Rise - b.Rise) < 0.3 && a.Dir == b.Dir;
         }
 
         /// Joins neighbouring runs that look the same; a lone space takes the look of what is around it.

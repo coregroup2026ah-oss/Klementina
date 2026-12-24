@@ -20,7 +20,6 @@ namespace Klementina
         // pictures and drawing ids of the document being written (runs inside tables add pictures too)
         [ThreadStatic] static List<Media> curMedia;
         [ThreadStatic] static int curDocPr;
-        [ThreadStatic] static int curFitId;
 
         /// With exact pages (and their text-free backgrounds) a page is written as an exact copy: the background
         /// carries every line, box and picture, and each text line sits on top exactly where it was, still editable.
@@ -169,6 +168,14 @@ namespace Klementina
             }
             for (int ri = 0; ri < rows.Count; ri++)
             {
+                int bandEnd;
+                var columns = Band(rows, ri, out bandEnd);
+                if (columns != null)
+                {
+                    sb.Append(BandXml(p, columns, bandEnd + 1 < rows.Count ? rows[bandEnd + 1] : null, ref y, bodyFont, bodySize));
+                    ri = bandEnd;
+                    continue;
+                }
                 var row = rows[ri];
                 var main = row.OrderByDescending(l => l.Size).First();
                 double size = row.Max(l => l.Size);
@@ -204,10 +211,7 @@ namespace Klementina
                     edges.Add(p.X0 + p.Width);
                     var widths = new List<int>();
                     for (int i = 0; i < pieces.Count; i++) widths.Add(Math.Max(1, Tw(edges[i + 1] - edges[i])));
-                    sb.Append("<w:tbl><w:tblPr><w:tblW w:w=\"" + widths.Sum() + "\" w:type=\"dxa\"/><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>");
-                    foreach (var side in new[] { "top", "left", "bottom", "right", "insideH", "insideV" }) sb.Append("<w:" + side + " w:val=\"nil\"/>");
-                    sb.Append("</w:tblBorders><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"0\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
-                    foreach (int w in widths) sb.Append("<w:gridCol w:w=\"" + w + "\"/>");
+                    sb.Append(HiddenTable(widths));
                     // Word clips a cell's text to the cell, and marks that hang deep below the line (the dots under a
                     // final ي in Kufi fonts) fall just outside it; so the row gets room below the text, as much as the
                     // space before the next row allows, and that room is taken off the next row's gap
@@ -219,7 +223,7 @@ namespace Klementina
                         pad = Math.Max(0, Math.Min(pad, nextTop - (top + lineH)));
                     }
                     rowPad = pad;
-                    sb.Append("</w:tblGrid><w:tr><w:trPr><w:trHeight w:val=\"" + Tw(lineH + pad) + "\" w:hRule=\"exact\"/></w:trPr>");
+                    sb.Append("<w:tr><w:trPr><w:trHeight w:val=\"" + Tw(lineH + pad) + "\" w:hRule=\"exact\"/></w:trPr>");
                     for (int i = 0; i < pieces.Count; i++)
                         sb.Append("<w:tc><w:tcPr><w:tcW w:w=\"" + widths[i] + "\" w:type=\"dxa\"/></w:tcPr>")
                           .Append(PiecePara(pieces[i], edges[i], edges[i + 1], 0, lineH, bodyFont, bodySize)).Append("</w:tc>");
@@ -228,6 +232,100 @@ namespace Klementina
                 y = Math.Max(y, top) + lineH + rowPad;
             }
             return sb.ToString();
+        }
+
+        static PdfText.ExactLine Biggest(List<PdfText.ExactLine> row) { return row.OrderByDescending(l => l.Size).First(); }
+
+        /// Rows that stand closer than a line is tall but next to each other, not on top (a form's header: the course on
+        /// the right, the logo's captions in the middle, the student's name on the left, each with its own spacing).
+        /// Written one below the other they push each other down, off their underlines. Gives those rows as columns, each
+        /// with its lines from the top; null when the row at start has no such neighbour.
+        static List<List<PdfText.ExactLine>> Band(List<List<PdfText.ExactLine>> rows, int start, out int end)
+        {
+            end = start;
+            // side by side but not on quite the same baseline
+            var best = rows[start].Count > 1 && rows[start].Max(l => l.Baseline) - rows[start].Min(l => l.Baseline) > 0.6
+                ? rows[start].OrderBy(l => l.Left).Select(l => new List<PdfText.ExactLine> { l }).ToList() : null;
+            while (end + 1 < rows.Count && rows[end].Min(l => l.Baseline) - rows[end + 1].Max(l => l.Baseline) < Biggest(rows[end + 1]).Size)
+            {
+                var columns = new List<List<PdfText.ExactLine>>();
+                double right = double.MinValue;
+                foreach (var l in rows.Skip(start).Take(end + 2 - start).SelectMany(r => r).OrderBy(l => l.Left))
+                {
+                    if (l.Left > right + 1) columns.Add(new List<PdfText.ExactLine>());
+                    columns[columns.Count - 1].Add(l);
+                    right = Math.Max(right, l.Right);
+                }
+                int s = start, n = end + 2 - start;
+                if (columns.Count < 2 || columns.Any(c => rows.Skip(s).Take(n).Any(r => r.Count(c.Contains) > 1))) break;
+                best = columns.Select(c => c.OrderByDescending(l => l.Baseline).ToList()).ToList();
+                end++;
+            }
+            return best;
+        }
+
+        /// Such rows as one invisible table row: a cell per column, its lines at their own heights.
+        static string BandXml(PdfText.ExactPage p, List<List<PdfText.ExactLine>> columns, List<PdfText.ExactLine> next, ref double y, string bodyFont, double bodySize)
+        {
+            double start = y, below = next == null ? double.MaxValue : p.Y0 + p.Height - next.Max(l => l.Baseline);
+            var tops = new List<List<double>>();
+            var heights = new List<List<double>>();
+            double bandTop = double.MaxValue, bandEnd = 0;
+            foreach (var col in columns)
+            {
+                double at = start;
+                var ct = new List<double>(); var ch = new List<double>();
+                for (int i = 0; i < col.Count; i++)
+                {
+                    var l = col[i];
+                    double b = p.Y0 + p.Height - l.Baseline, lineH = Math.Max(4, l.Size * 1.3);
+                    double pitch = (i + 1 < col.Count ? p.Y0 + p.Height - col[i + 1].Baseline : below) - b;
+                    if (pitch > 0 && pitch < lineH) lineH = Math.Max(l.Size * 1.05, pitch);
+                    var run = l.Runs.FirstOrDefault(r => r.Image == null && !string.IsNullOrEmpty(r.Text));
+                    double share = AscentShare(run == null || string.IsNullOrEmpty(run.Font) ? bodyFont : run.Font);
+                    double room = (b - at) / share;
+                    if (room < lineH) lineH = Math.Max(l.Size * 0.95, room);
+                    double top = Math.Max(at, b - lineH * share);
+                    ct.Add(top); ch.Add(lineH);
+                    at = top + lineH;
+                }
+                tops.Add(ct); heights.Add(ch);
+                bandTop = Math.Min(bandTop, ct[0]); bandEnd = Math.Max(bandEnd, at);
+            }
+            // room for marks that hang below the last line, as far as the next row allows
+            double pad = next == null ? 4 : Math.Max(0, Math.Min(4, below - Biggest(next).Size * 0.85 - bandEnd));
+            var sb = new StringBuilder();
+            if (bandTop - start >= 0.5)
+                sb.Append("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"" + Math.Max(1, Tw(bandTop - start)) + "\" w:lineRule=\"exact\"/></w:pPr></w:p>");
+            var edges = new List<double> { p.X0 };
+            for (int i = 0; i + 1 < columns.Count; i++) edges.Add((columns[i].Max(l => l.Right) + columns[i + 1].Min(l => l.Left)) / 2);
+            edges.Add(p.X0 + p.Width);
+            var widths = new List<int>();
+            for (int i = 0; i < columns.Count; i++) widths.Add(Math.Max(1, Tw(edges[i + 1] - edges[i])));
+            sb.Append(HiddenTable(widths)).Append("<w:tr><w:trPr><w:trHeight w:val=\"" + Tw(bandEnd + pad - bandTop) + "\" w:hRule=\"exact\"/></w:trPr>");
+            for (int i = 0; i < columns.Count; i++)
+            {
+                sb.Append("<w:tc><w:tcPr><w:tcW w:w=\"" + widths[i] + "\" w:type=\"dxa\"/></w:tcPr>");
+                double at = bandTop;
+                for (int k = 0; k < columns[i].Count; k++)
+                {
+                    sb.Append(PiecePara(columns[i][k], edges[i], edges[i + 1], Math.Max(0, tops[i][k] - at), heights[i][k], bodyFont, bodySize));
+                    at = tops[i][k] + heights[i][k];
+                }
+                sb.Append("</w:tc>");
+            }
+            y = bandEnd + pad;
+            return sb.Append("</w:tr></w:tbl>").ToString();
+        }
+
+        /// The start of a table without borders or padding, up to its first row.
+        static string HiddenTable(List<int> widths)
+        {
+            var sb = new StringBuilder("<w:tbl><w:tblPr><w:tblW w:w=\"" + widths.Sum() + "\" w:type=\"dxa\"/><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>");
+            foreach (var side in new[] { "top", "left", "bottom", "right", "insideH", "insideV" }) sb.Append("<w:" + side + " w:val=\"nil\"/>");
+            sb.Append("</w:tblBorders><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"0\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
+            foreach (int w in widths) sb.Append("<w:gridCol w:w=\"" + w + "\"/>");
+            return sb.Append("</w:tblGrid>").ToString();
         }
 
         /// One piece of text as a paragraph between two horizontal limits (page edges or a table cell): indented so
@@ -242,60 +340,29 @@ namespace Klementina
             if (l.Rtl) sb.Append("<w:ind w:left=\"" + Tw(Math.Max(0, to - l.Right + RtlStartShift)) + "\" w:right=\"0\"/>");
             else sb.Append("<w:ind w:left=\"" + Tw(Math.Max(0, l.Left - from)) + "\" w:right=\"0\"/>");
             sb.Append("</w:pPr>");
-            // Word draws the text in its own fonts, a little wider or narrower than the PDF did; make the line keep
-            // its original width so it stays on its underline, dots and cell borders
-            bool fit;
-            int scale = WidthScale(l, bodyFont, out fit);
-            if (!fit)
-            {
-                foreach (var r in l.Runs) sb.Append(RunXml(r, bodyFont, bodySize, scale));
-                return sb.Append("</w:p>").ToString();
-            }
-            // Fit text lays its characters out one by one, which loses the bidi reordering of a number or a Latin word
-            // inside Arabic ("1101" came out as "1011"), and of Arabic inside a left-to-right line. So those pieces
-            // keep their natural width, and the rest of the line is fitted around them, piece by piece.
-            var foreign = l.Rtl ? LtrPiece : RtlPiece;
-            var pieces = new List<PdfText.Run>();
-            var fits = new List<bool>();
+            // Word draws the text in its own fonts, a little wider or narrower than the PDF did; the line keeps its
+            // original width, so it stays on its underline, dots and cell borders: first with a letter scale, then the
+            // small rest goes into the spaces, each as wide as the gap it stands for, so every word starts where it
+            // was. (Word's own "fit text" cuts the last letter of each piece off its word: "الثاني" came out with a
+            // lone ي.)
+            int[] spacing;
+            int scale = FitLine(l, bodyFont, out spacing);
+            int at = 0;
             foreach (var r in l.Runs)
             {
-                if (r.Image != null || string.IsNullOrEmpty(r.Text)) { pieces.Add(r); fits.Add(false); continue; }
-                int at = 0;
-                foreach (System.Text.RegularExpressions.Match m in foreign.Matches(r.Text))
-                {
-                    if (m.Index > at) { pieces.Add(Piece(r, r.Text.Substring(at, m.Index - at))); fits.Add(true); }
-                    pieces.Add(Piece(r, m.Value)); fits.Add(false);
-                    at = m.Index + m.Length;
-                }
-                if (at < r.Text.Length) { pieces.Add(Piece(r, r.Text.Substring(at))); fits.Add(true); }
-            }
-            double eff = ScaleEffect(scale) * (l.Size < 13 ? 0.984 : 1);
-            var widths = pieces.Select(r => MeasurePt(r, bodyFont, l.Rtl) * eff).ToList();
-            double fixedW = 0, fitW = 0;
-            for (int i = 0; i < pieces.Count; i++)
-            {
-                if (fits[i] && widths[i] < 2) fits[i] = false;      // a lone quote or space isn't worth a fit region
-                if (fits[i]) fitW += widths[i]; else fixedW += widths[i];
-            }
-            double ratio = fitW >= 3 ? (l.Right - l.Left - fixedW) / fitW : 0;
-            for (int i = 0; i < pieces.Count; i++)
-            {
-                bool f = fits[i] && ratio > 0.7 && ratio < 1.1;
-                // (in an Arabic line every piece is marked right-to-left: Word ignores a fit region that follows a
-                // left-to-right run, and a number in a right-to-left run still reads left to right)
-                sb.Append(RunXml(pieces[i], bodyFont, bodySize, scale, f ? Tw(widths[i] * ratio) : 0, f ? ++curFitId : 0, l.Rtl));
+                if (spacing == null || r.Image != null || string.IsNullOrEmpty(r.Text)) { sb.Append(RunXml(r, bodyFont, bodySize, scale)); continue; }
+                foreach (System.Text.RegularExpressions.Match m in SpaceOrWord.Matches(r.Text))
+                    sb.Append(RunXml(Piece(r, m.Value), bodyFont, bodySize, scale, m.Value == " " ? spacing[at++] : 0));
             }
             return sb.Append("</w:p>").ToString();
         }
 
+        static readonly System.Text.RegularExpressions.Regex SpaceOrWord = new System.Text.RegularExpressions.Regex("[ ]|[^ ]+");
         internal static readonly System.Text.RegularExpressions.Regex LtrPiece = new System.Text.RegularExpressions.Regex(
             @"[0-9A-Za-z\u00C0-\u024F\u0660-\u0669\u06F0-\u06F9]+(?:[.,/:\-][0-9A-Za-z\u00C0-\u024F\u0660-\u0669\u06F0-\u06F9]+)*[.:\-]?");
-        static readonly System.Text.RegularExpressions.Regex RtlPiece = new System.Text.RegularExpressions.Regex(
-            @"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]+(?:\s+[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]+)*");
-
         static PdfText.Run Piece(PdfText.Run r, string text)
         {
-            return new PdfText.Run { Text = text, Font = r.Font, Size = r.Size, Bold = r.Bold, Italic = r.Italic, Color = r.Color, Rise = r.Rise };
+            return new PdfText.Run { Text = text, Font = r.Font, Size = r.Size, Bold = r.Bold, Italic = r.Italic, Color = r.Color, Rise = r.Rise, Dir = r.Dir };
         }
 
         /// One line's runs with the needless splits taken out. A PDF often draws punctuation (":", «», brackets) in
@@ -324,7 +391,7 @@ namespace Klementina
             {
                 var last = merged.Count > 0 ? merged[merged.Count - 1] : null;
                 if (last != null && last.Image == null && r.Image == null && last.Font == r.Font && Math.Abs(last.Size - r.Size) < 0.01 &&
-                    last.Bold == r.Bold && last.Italic == r.Italic && last.Color == r.Color && Math.Abs(last.Rise - r.Rise) < 0.01)
+                    last.Bold == r.Bold && last.Italic == r.Italic && last.Color == r.Color && Math.Abs(last.Rise - r.Rise) < 0.01 && last.Dir == r.Dir)
                     last.Text += r.Text;
                 else merged.Add(r);
             }
@@ -375,7 +442,7 @@ namespace Klementina
             {
                 var ks = own.Select(l =>
                 {
-                    double w = l.Runs.Sum(r => { var cp = Piece(r, r.Text); cp.Font = c; return MeasurePt(cp, c, l.Rtl); });
+                    double w = l.Runs.Sum(r => { var cp = Piece(r, r.Text); cp.Font = c; return WordPt(cp, c, l.Rtl); });
                     return w > 0 ? (l.Right - l.Left) / w : 1;
                 }).OrderBy(k => k).ToList();
                 double err = Math.Abs(Math.Log(ks[ks.Count / 2]));
@@ -430,52 +497,75 @@ namespace Klementina
         [ThreadStatic] static System.Drawing.Bitmap measureBmp;
         [ThreadStatic] static System.Drawing.Graphics measureG;
 
-        /// How to make Word's rendering of a line exactly as wide as the PDF's: a letter scale (percent) that brings it
-        /// to the target or a little past it, then Word's "fit text" to squeeze out the rest. Fit text works by
-        /// character spacing, which is exact; it is only ever used to tighten, because widening Arabic that way opens
-        /// gaps between joined letters, while the letter scale keeps them joined.
-        internal static int WidthScale(PdfText.ExactLine l, string bodyFont, out bool fit)
+        /// How to make Word's rendering of a line as wide as the PDF's: a letter scale (percent), and for every space in
+        /// it what to add to its width (twentieths of a point; null when there is nothing to add). A small difference
+        /// goes into the spaces alone, so the letters keep their shape.
+        internal static int FitLine(PdfText.ExactLine l, string bodyFont, out int[] spacing)
         {
-            fit = false;
+            spacing = null;
             try
             {
                 double target = l.Right - l.Left;
                 if (target < 6 || l.Runs.Any(r => r.Image != null)) return 100;
+                // the words of the line (a word can run over several pieces) as Word draws them, and its spaces
+                var words = new List<double> { 0 };
+                var blanks = new List<double>();
                 double natural = 0;
-                foreach (var r in l.Runs) natural += MeasurePt(r, bodyFont, l.Rtl);
-                // at body sizes GDI's whole-pixel font height comes out about 1.6% wider than Word's layout (measured
-                // at 11 and 12 pt; from 14 pt up the two agree)
-                if (l.Size < 13) natural *= 0.984;
-                if (natural < 3) return 100;
-                double k = target / natural;
-                if (k < 0.7 || k > 1.4) return 100;
-                if (Math.Abs(k - 1) < 0.004) return 100;
-                fit = true;
-                if (k < 1)
+                foreach (var r in l.Runs)
                 {
-                    if (k >= 0.9) return 100;
-                    for (int w = 99; w >= 70; w--) if (ScaleEffect(w - 1) < k) return w;
-                    return 70;
+                    double whole = WordPt(r, bodyFont, l.Rtl), parts = 0;
+                    natural += whole;
+                    if (string.IsNullOrEmpty(r.Text)) continue;
+                    double blank = r.Text.IndexOf(' ') < 0 ? 0 : WordPt(Piece(r, "\u0640 \u0640"), bodyFont, l.Rtl) - WordPt(Piece(r, "\u0640\u0640"), bodyFont, l.Rtl);
+                    var ms = SpaceOrWord.Matches(r.Text).Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value).ToList();
+                    var ws = ms.Select(m => m == " " ? blank : WordPt(Piece(r, m), bodyFont, l.Rtl)).ToList();
+                    parts = ws.Sum();
+                    for (int i = 0; i < ms.Count; i++)
+                    {
+                        double w = parts > 0 ? ws[i] * whole / parts : 0;
+                        if (ms[i] == " ") { blanks.Add(w); words.Add(0); }
+                        else words[words.Count - 1] += w;
+                    }
                 }
-                for (int w = 102; w <= 140; w++) if (ScaleEffect(w) >= k + 0.01) return w;
-                return 140;
+                if (natural < 3) return 100;
+                bool known = l.Widths != null && l.Widths.Count == words.Count + blanks.Count;
+                double letters = words.Sum(), room = blanks.Sum();
+                double k = known ? l.Widths.Where((w, i) => i % 2 == 0).Sum() / Math.Max(0.1, letters) : target / natural;
+                if (k < 0.7 || k > 1.7) return 100;
+                int scale = 100;
+                if (Math.Abs(k - 1) * letters > room * 0.2)
+                    for (int w = 70; w <= 185; w++) if (Math.Abs(ScaleEffect(w) - k) < Math.Abs(ScaleEffect(scale) - k) - 1e-6) scale = w;
+                if (blanks.Count == 0) return scale;
+                double eff = ScaleEffect(scale), late = 0, even = (target - natural * ScaleEffect(scale)) / blanks.Count;
+                spacing = new int[blanks.Count];
+                for (int i = 0; i < blanks.Count; i++)
+                {
+                    double want = known ? l.Widths[2 * i] - words[i] * eff + l.Widths[2 * i + 1] - blanks[i] * eff : even;
+                    want += late;
+                    double give = Math.Max(-blanks[i] * eff * 0.6, known ? want : Math.Min(want, blanks[i]));
+                    spacing[i] = (int)Math.Round(give * 20);
+                    late = known ? want - spacing[i] / 20.0 : 0;
+                }
+                if (spacing.All(x => x == 0)) spacing = null;
+                return scale;
             }
-            catch { fit = false; return 100; }
+            catch { spacing = null; return 100; }
         }
 
-        /// How much wider (or narrower) Word really draws text with a character scale of w percent. Measured in
-        /// Word: below 100% it narrows the text about 3% more than asked (99% gives about 0.968), 101% does nothing,
-        /// and above that each percent adds about 0.85%.
-        static double ScaleEffect(int w)
+        /// How much wider (or narrower) Word really draws text with a character scale of w percent (measured in Word at
+        /// 11 and 14 pt, from 70 to 180%: half a percent less than asked).
+        static double ScaleEffect(int w) { return w == 100 ? 1 : (w - 0.5) / 100; }
+
+        /// Width of a run as Word lays it out, in points: from the font's own proportions, measured at 20 times the size
+        /// (checked against Word in five fonts from 8 to 20 pt: within 1%, where the size on screen is off by up to 20%).
+        internal static double WordPt(PdfText.Run r, string bodyFont, bool rtl)
         {
-            if (w == 100 || w == 101) return 1;
-            if (w < 100) return 0.968 - (99 - w) * 0.0095;
-            return 1 + (w - 101) * 0.0085;
+            // (measured right to left, digits come out as Arabic-Indic ones, which are wider)
+            return MeasurePt(r, bodyFont, rtl && r.Dir != 2, 20);
         }
 
-        /// Width of a run as Word lays it out (GDI measurement at the real size on a 96-DPI surface: Word rounds glyph advances
-        /// the same way, which a measurement at a larger size misses), in points.
-        internal static double MeasurePt(PdfText.Run r, string bodyFont, bool rtl)
+        /// The same as the screen shows it, in whole pixels at 96 DPI (the PowerPoint writer is tuned to this one).
+        internal static double MeasurePt(PdfText.Run r, string bodyFont, bool rtl, int zoom = 1)
         {
             if (r.Image != null || string.IsNullOrEmpty(r.Text)) return 0;
             if (measureG == null)
@@ -486,12 +576,12 @@ namespace Klementina
             }
             string family = string.IsNullOrEmpty(r.Font) ? bodyFont : r.Font;
             var style = (r.Bold ? System.Drawing.FontStyle.Bold : 0) | (r.Italic ? System.Drawing.FontStyle.Italic : 0);
-            var f = MeasureFont(family ?? "Segoe UI", (float)Math.Max(1, r.Size), style);
+            var f = MeasureFont(family ?? "Segoe UI", (float)Math.Max(1, r.Size) * zoom, style);
             {
                 var flags = System.Windows.Forms.TextFormatFlags.NoPadding | System.Windows.Forms.TextFormatFlags.SingleLine |
                             System.Windows.Forms.TextFormatFlags.NoPrefix | (rtl ? System.Windows.Forms.TextFormatFlags.RightToLeft : 0);
                 var size = System.Windows.Forms.TextRenderer.MeasureText(measureG, r.Text.Replace("\n", " "), f, new System.Drawing.Size(int.MaxValue, int.MaxValue), flags);
-                return size.Width * 72.0 / 96;
+                return size.Width * 72.0 / 96 / zoom;
             }
         }
 
@@ -630,7 +720,7 @@ namespace Klementina
             }
         }
 
-        static string RunXml(PdfText.Run r, string bodyFont, double bodySize, int scale = 100, int fitTw = 0, int fitId = 0, bool rtl = false)
+        static string RunXml(PdfText.Run r, string bodyFont, double bodySize, int scale = 100, int spacing = 0)
         {
             if (r.Image != null)
             {
@@ -645,11 +735,13 @@ namespace Klementina
             if (r.Bold) sb.Append("<w:b/><w:bCs/>");
             if (r.Italic) sb.Append("<w:i/><w:iCs/>");
             if (!IsBlack(r.Color)) sb.Append("<w:color w:val=\"" + Hex(r.Color) + "\"/>");
+            if (spacing != 0) sb.Append("<w:spacing w:val=\"" + spacing + "\"/>");
             if (scale != 100) sb.Append("<w:w w:val=\"" + scale + "\"/>");
             if (Math.Abs(r.Rise) >= 0.5) sb.Append("<w:position w:val=\"" + (int)Math.Round(r.Rise * 2) + "\"/>");
             if (r.Size > 0 && Math.Abs(r.Size - bodySize) > 0.25) { int hp = (int)Math.Round(r.Size * 2); sb.Append("<w:sz w:val=\"" + hp + "\"/><w:szCs w:val=\"" + hp + "\"/>"); }
-            if (fitTw > 0) sb.Append("<w:fitText w:val=\"" + fitTw + "\" w:id=\"" + fitId + "\"/>");
-            if (rtl || r.Text.Any(IsRtlChar)) sb.Append("<w:rtl/>");
+            // Word turns a date, a link or a formula around inside a run marked right-to-left ("2026/12/3" shows as
+            // "3/12/2026"), so the left-to-right pieces of an Arabic line go without the mark
+            if (r.Dir == 1 || (r.Dir == 0 && r.Text.Any(IsRtlChar))) sb.Append("<w:rtl/>");
             // a line break inside a cell ("\n") becomes a Word line break
             string body = string.Join("</w:t><w:br/><w:t xml:space=\"preserve\">", r.Text.Split('\n').Select(X));
             sb.Append("</w:rPr><w:t xml:space=\"preserve\">").Append(body).Append("</w:t></w:r>");

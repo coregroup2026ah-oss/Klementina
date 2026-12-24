@@ -76,7 +76,7 @@
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.4.2.exe   (يحتاج Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.4.3.exe   (يحتاج Inno Setup 6.7+)
 tests\run-tests.cmd <مجلد فارغ>
 ```
 
@@ -130,7 +130,7 @@ Klementina builds with the C# compiler that already ships with Windows (.NET Fra
 ```
 powershell -ExecutionPolicy Bypass -File tools\get-ffmpeg.ps1
 build.cmd                  → bin\Klementina.exe
-installer\build-setup.cmd  → dist\Klementina-Setup-1.4.2.exe   (needs Inno Setup 6.7+)
+installer\build-setup.cmd  → dist\Klementina-Setup-1.4.3.exe   (needs Inno Setup 6.7+)
 tests\run-tests.cmd <empty folder>
 ```
 

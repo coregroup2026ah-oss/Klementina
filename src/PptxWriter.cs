@@ -164,9 +164,16 @@ namespace Klementina
             // numbers and Latin words get their own runs marked English: in a run marked Arabic PowerPoint would
             // draw 1101 as ١١٠١
             var pieces = new List<PdfText.Run>();
-            foreach (var r in l.Runs)
+            foreach (var r in DocxWriter.MergeRuns(l.Runs.Select(r => { var c = Piece(r, r.Text); c.Image = r.Image; c.Dir = r.Dir; return c; }).ToList()))
             {
                 if (r.Image != null || string.IsNullOrEmpty(r.Text)) continue;
+                // a number with Latin words in an Arabic line ("694.4 nm"), or a link: kept whole and in its own
+                // direction by a left-to-right mark in front
+                if (l.Rtl && r.Dir == 2 && r.Text.Any(IsLatin) && DocxWriter.LtrPiece.Match(r.Text).Length < r.Text.Length)
+                {
+                    pieces.Add(Piece(r, "\u200E" + r.Text.Trim() + "\u200E"));
+                    continue;
+                }
                 int at = 0;
                 foreach (System.Text.RegularExpressions.Match m in DocxWriter.LtrPiece.Matches(r.Text))
                 {
@@ -201,6 +208,8 @@ namespace Klementina
             sb.Append("</a:p></p:txBody></p:sp>");
             return sb.ToString();
         }
+
+        static bool IsLatin(char c) { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'; }
 
         static PdfText.Run Piece(PdfText.Run r, string text)
         {

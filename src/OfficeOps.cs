@@ -438,6 +438,7 @@ namespace Klementina
             List<PdfText.Page> pages = null;
             try { pages = PdfText.Read(src, imageDir); } catch { pages = null; }
             HashSet<int> missing = null;
+            var scans = new Dictionary<int, PdfText.Page>();
             if (pages != null)
             {
                 // a page that is one picture (scan, or a design exported as an image): OCR the picture itself, with
@@ -445,6 +446,7 @@ namespace Klementina
                 for (int i = 0; i < pages.Count; i++)
                     if (pages[i] != null && pages[i].NeedsOcr)
                     {
+                        scans[i] = pages[i];
                         try
                         {
                             var words = OcrImageWords(pages[i].ScanImage);
@@ -467,6 +469,13 @@ namespace Klementina
                         Kind = PdfText.Kind.Para, Text = l, Rtl = CountLetters(l, true) > CountLetters(l, false),
                         Runs = new List<PdfText.Run> { new PdfText.Run { Text = l, Size = 11 } }, SpaceAfter = 4,
                     }).ToList();
+                    // a photo without a word on it: the page is that photo, not an empty page
+                    PdfText.Page scan;
+                    if (keepPictures && page.Blocks.Count == 0 && scans.TryGetValue(i, out scan))
+                    {
+                        page.X0 = scan.X0; page.Y0 = scan.Y0; page.Width = scan.Width; page.Height = scan.Height;
+                        page.BackgroundImage = scan.ScanImage; page.BackgroundRect = scan.ScanRect;
+                    }
                     pages[i] = page;
                 }
             return pages;
@@ -783,7 +792,7 @@ namespace Klementina
                     {
                         string noText = Path.Combine(tmpDir, "notext.pdf");
                         exact = PdfText.ReadExact(src, noText);
-                        backgrounds = RenderBackgrounds(noText, exact, Path.Combine(tmpDir, "pages"));
+                        backgrounds = RenderBackgrounds(src, noText, exact, Path.Combine(tmpDir, "pages"));
                     }
                     catch { exact = null; backgrounds = null; }
                     DocxWriter.Write(pages, dest, exact, backgrounds);   // Word is not needed
@@ -795,17 +804,50 @@ namespace Klementina
 
         /// Renders the text-free copy of every page that has text, at print quality (200 DPI). Line art stays PNG;
         /// a page full of photos (a large PNG) becomes JPEG so the Word file stays a sensible size.
-        static List<string> RenderBackgrounds(string noTextPdf, List<PdfText.ExactPage> exact, string dir)
+        static List<string> RenderBackgrounds(string src, string noTextPdf, List<PdfText.ExactPage> exact, string dir)
         {
             Directory.CreateDirectory(dir);
             var files = RenderPagesToFiles(noTextPdf, dir, 200).Select(kv => kv.Key).ToList();
+            // formulas that can't be typed as a line come from the page as it was, each letter back in its place
+            List<string> whole = null;
+            if (exact.Any(e => e.Drawn.Count > 0))
+            {
+                string wholeDir = Path.Combine(dir, "whole");
+                Directory.CreateDirectory(wholeDir);
+                whole = RenderPagesToFiles(src, wholeDir, 200).Select(kv => kv.Key).ToList();
+            }
             var result = new List<string>();
             for (int i = 0; i < files.Count; i++)
             {
                 if (i >= exact.Count || !exact[i].HasText) { result.Add(null); continue; }
+                if (whole != null && i < whole.Count && exact[i].Drawn.Count > 0) PutBack(files[i], whole[i], exact[i]);
                 result.Add(Compact(files[i]));
             }
             return result;
+        }
+
+        static void PutBack(string page, string whole, PdfText.ExactPage p)
+        {
+            using (var ms = new MemoryStream(File.ReadAllBytes(page)))
+            using (var old = System.Drawing.Image.FromStream(ms))
+            using (var from = new System.Drawing.Bitmap(whole))
+            using (var b = new System.Drawing.Bitmap(old.Width, old.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                b.SetResolution(old.HorizontalResolution, old.VerticalResolution);
+                using (var g = System.Drawing.Graphics.FromImage(b))
+                {
+                    g.Clear(System.Drawing.Color.White);
+                    g.DrawImage(old, new System.Drawing.Rectangle(0, 0, b.Width, b.Height));
+                    double k = b.Width / p.Width;
+                    foreach (var r in p.Drawn)
+                    {
+                        var box = System.Drawing.Rectangle.FromLTRB((int)((r.X - p.X0) * k), (int)((p.Y0 + p.Height - r.Bottom) * k), (int)Math.Ceiling((r.Right - p.X0) * k), (int)Math.Ceiling((p.Y0 + p.Height - r.Y) * k));
+                        box.Intersect(new System.Drawing.Rectangle(0, 0, Math.Min(b.Width, from.Width), Math.Min(b.Height, from.Height)));
+                        if (box.Width > 0 && box.Height > 0) g.DrawImage(from, box, box, System.Drawing.GraphicsUnit.Pixel);
+                    }
+                }
+                b.Save(page, System.Drawing.Imaging.ImageFormat.Png);
+            }
         }
 
         /// A page picture over 900 KB (photos) becomes a JPEG; line art stays a sharp PNG.
@@ -835,7 +877,7 @@ namespace Klementina
                 string dest = Ops.Out(src, "pptx");
                 string noText = Path.Combine(tmpDir, "notext.pdf");
                 var exact = PdfText.ReadExact(src, noText);
-                var pictures = RenderBackgrounds(noText, exact, Path.Combine(tmpDir, "pages"));
+                var pictures = RenderBackgrounds(src, noText, exact, Path.Combine(tmpDir, "pages"));
                 if (pictures.Count < exact.Count || pictures.Any(x => x == null))
                 {
                     string wholeDir = Path.Combine(tmpDir, "whole");

@@ -108,6 +108,120 @@ namespace Klementina
             });
         }
 
+        /// A one-page PDF whose glyphs are put where Word's own PDFs put them: x, y, size, the glyphs from left to right,
+        /// extra space after each (optional). Every glyph is half as wide as the size, a space a quarter; the codes are
+        /// 1, 2, 3… in order of use, as newer Word does it, and U+E000 stands for the joined lam-alef.
+        static string GlyphPdf(string path, params object[][] pieces)
+        {
+            var codes = new List<char>();
+            var c = new StringBuilder("BT\n");
+            Func<object, string> num = v => Convert.ToDouble(v).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var p in pieces)
+            {
+                c.Append((p.Length > 4 ? num(p[4]) : "0") + " Tc /F1 " + num(p[2]) + " Tf 1 0 0 1 " + num(p[0]) + " " + num(p[1]) + " Tm <");
+                foreach (char ch in (string)p[3])
+                {
+                    if (!codes.Contains(ch)) codes.Add(ch);
+                    c.Append((codes.IndexOf(ch) + 1).ToString("X2"));
+                }
+                c.Append("> Tj\n");
+            }
+            c.Append("ET");
+            var map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange " + codes.Count + " beginbfchar\n" +
+                string.Concat(codes.Select((ch, i) => "<" + (i + 1).ToString("X2") + "> <" + (ch == '\uE000' ? "06440623" : ((int)ch).ToString("X4")) + ">\n")) + "endbfchar endcmap end end";
+            var sb = new StringBuilder("%PDF-1.7\n"); var at = new List<int>();
+            foreach (var o in new[] { "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+                "<</Length " + c.Length + ">>\nstream\n" + c + "\nendstream",
+                "<</Type/Font/Subtype/TrueType/BaseFont/TimesNewRomanPSMT/FirstChar 1/LastChar " + codes.Count + "/Widths[" + string.Join(" ", codes.Select(ch => ch == ' ' ? "250" : "500")) + "]/ToUnicode 6 0 R>>",
+                "<</Length " + map.Length + ">>\nstream\n" + map + "\nendstream" })
+            { at.Add(sb.Length); sb.Append(at.Count + " 0 obj\n" + o + "\nendobj\n"); }
+            int xref = sb.Length;
+            sb.Append("xref\n0 7\n0000000000 65535 f \n" + string.Concat(at.Select(x => x.ToString("0000000000") + " 00000 n \n")) + "trailer<</Size 7/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+            File.WriteAllText(path, sb.ToString(), Encoding.ASCII);
+            return path;
+        }
+
+        /// How a PDF comes out in Word, on made-up lines built like those of real university activities.
+        static void WordCopies(string dir)
+        {
+            Func<OpResult> none = () => new OpResult { Quiet = true };
+            Func<string, string> flip = t => new string(t.Reverse().ToArray());      // Arabic as it stands on the page, left to right
+            Func<string, PdfText.ExactPage> page = f => PdfText.ReadExact(f, f + ".notext.pdf")[0];
+            Func<PdfText.ExactLine, string> text = l => string.Concat(l.Runs.Select(r => r.Text));
+            Func<string, string> xml = f =>
+            {
+                using (var z = System.IO.Compression.ZipFile.OpenRead(PdfOps.ToText(f, "docx")[0]))
+                using (var r = new StreamReader(z.GetEntry("word/document.xml").Open())) return r.ReadToEnd();
+            };
+            Action<string, string> same = (got, want) => { if (got != want) throw new Exception("got [" + got + "] instead of [" + want + "]"); };
+
+            Try("word: dates and numbers keep their order", () =>
+            {
+                string f = GlyphPdf(Path.Combine(dir, "date.pdf"), new object[] { 200, 700, 12, "694.4 nm 2026/12/18 " + flip("موعد") });
+                same(text(page(f).Lines.Single()), "موعد 694.4 nm 2026/12/18");
+                string x = xml(f);
+                foreach (System.Text.RegularExpressions.Match r in System.Text.RegularExpressions.Regex.Matches(x, "<w:r>.*?</w:r>"))
+                    if (r.Value.Contains("<w:rtl/>") && r.Value.Contains("/12") || !r.Value.Contains("<w:rtl/>") && r.Value.Any(ch => ch >= 0x600 && ch < 0x700)) throw new Exception("direction of " + r.Value);
+                if (x.Contains("fitText")) throw new Exception("fit text cuts the last letter off its word");
+                return none();
+            });
+            Try("word: final lam stays a lam", () =>
+            {
+                string f = GlyphPdf(Path.Combine(dir, "lam.pdf"), new object[] { 200, 700, 12, flip("ا\uE000ل") + " " + flip("السؤال") });
+                same(text(page(f).Lines.Single()), "السؤال الأل");
+                return none();
+            });
+            Try("word: a stray space on a bracket is no space", () =>
+            {
+                string f = GlyphPdf(Path.Combine(dir, "stray.pdf"), new object[] { 200, 700, 12, ")", -6 }, new object[] { 200, 700, 12, " ", 0 },
+                                    new object[] { 206, 700, 12, "6131(1329 " + flip("رقم") });
+                same(text(page(f).Lines.Single()), "رقم 1329(6131)");
+                return none();
+            });
+            Try("word: brackets around Latin letters", () =>
+            {
+                same(text(page(GlyphPdf(Path.Combine(dir, "br1.pdf"), new object[] { 200, 700, 12, flip("إلى") + " (A) " + flip("من") })).Lines.Single()), "من (A) إلى");
+                same(text(page(GlyphPdf(Path.Combine(dir, "br2.pdf"), new object[] { 200, 700, 12, flip("علما") + " (" + flip("بدلالة") })).Lines.Single()), "بدلالة) علما");
+                return none();
+            });
+            Try("word: a word in two places", () =>
+            {
+                // read "زاويةq = 30 مع": the q stands at the far end of the formula
+                var l = page(GlyphPdf(Path.Combine(dir, "split.pdf"), new object[] { 200, 700, 12, flip("مع") + " q = 30" + flip("زاوية") })).Lines.Single();
+                same(text(l), "زاويةq = 30 مع");
+                if (Math.Abs(l.Widths[0] - 36) > 1 || l.Widths.Count != 7) throw new Exception(string.Join(" ", l.Widths));
+                return none();
+            });
+            Try("word: a header's columns don't push each other", () =>
+            {
+                string f = GlyphPdf(Path.Combine(dir, "band.pdf"), new object[] { 450, 700, 12, flip("المقرر") }, new object[] { 450, 686, 12, flip("الشعبة") }, new object[] { 450, 672, 12, flip("العدد") },
+                                    new object[] { 260, 696, 11, flip("جامعة") }, new object[] { 260, 683, 11, flip("الواجب") }, new object[] { 260, 670, 11, flip("الفصل") });
+                string x = xml(f);
+                int rows = System.Text.RegularExpressions.Regex.Matches(x, "<w:tr>").Count, cells = System.Text.RegularExpressions.Regex.Matches(x, "<w:tc>").Count;
+                if (rows != 1 || cells != 2) throw new Exception(rows + " rows, " + cells + " cells");
+                return none();
+            });
+            Try("word: text over an arrow stays a picture", () =>
+            {
+                string f = GlyphPdf(Path.Combine(dir, "arrow.pdf"), new object[] { 200, 700, 12, "(A)" }, new object[] { 220, 700, 12, "\u2192\u2192\u2192\u2192" }, new object[] { 224, 706, 7, "KOH" }, new object[] { 246, 700, 12, "(B)" },
+                                    new object[] { 200, 600, 12, "plain words here" });
+                var p = page(f);
+                if (p.Drawn.Count == 0 || p.Lines.Any(l => text(l).Contains("KOH")) || !p.Lines.Any(l => text(l) == "plain words here")) throw new Exception(p.Drawn.Count + " drawn; " + string.Join(" | ", p.Lines.Select(text)));
+                return none();
+            });
+            Try("word: a photo page is not empty", () =>
+            {
+                string pic = Path.Combine(dir, "photo.jpg");
+                using (var b = new Bitmap(600, 400))
+                using (var g = Graphics.FromImage(b))
+                using (var br = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 600, 400), Color.SkyBlue, Color.DarkOrange, 30f)) { g.FillRectangle(br, 0, 0, 600, 400); b.Save(pic, ImageFormat.Jpeg); }
+                string x = xml(ImageOps.CombinePdf(new List<string> { pic }).Outputs[0]);
+                if (!x.Contains("<w:drawing>")) throw new Exception("the photo is gone");
+                return none();
+            });
+        }
+
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
 
@@ -283,6 +397,14 @@ namespace Klementina
                 Console.WriteLine("PASS " + pass + "  FAIL " + fail);
                 return fail;
             }
+            if (args[0] == "--word-copies") // --word-copies <dir>: what a PDF looks like in Word, on made-up PDFs
+            {
+                Settings.Load(); Engines.Refresh(); Directory.CreateDirectory(args[1]);
+                WordCopies(args[1]);
+                Console.WriteLine(log);
+                Console.WriteLine("PASS " + pass + "  FAIL " + fail);
+                return fail;
+            }
             if (args[0] == "--help-shot") // render the help window to a PNG  [language]
             {
                 Settings.Load();
@@ -299,11 +421,11 @@ namespace Klementina
                 var pages = PdfText.ReadExact(args[1], Path.Combine(Path.GetTempPath(), "kl-baselines-notext.pdf"));
                 var p0 = pages[0];
                 var sbx = new System.Text.StringBuilder();
-                bool fitx;
+                int[] fitx;
                 foreach (var l in p0.Lines.OrderByDescending(l => l.Baseline))
                     sbx.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F1}	{1:F1}	{2:F1}	{3:F1}	{4}	{5:F1}	{6}",
                         p0.Y0 + p0.Height - l.Baseline, l.Left - p0.X0, l.Right - p0.X0, l.Size, string.Concat(l.Runs.Select(r => r.Text)),
-                        l.Runs.Sum(r => DocxWriter.MeasurePt(r, "Arial", l.Rtl)), DocxWriter.WidthScale(l, "Arial", out fitx)));
+                        l.Runs.Sum(r => DocxWriter.WordPt(r, "Arial", l.Rtl)), DocxWriter.FitLine(l, "Arial", out fitx)));
                 File.WriteAllText(args[2], sbx.ToString(), System.Text.Encoding.UTF8);
                 return 0;
             }
@@ -827,6 +949,7 @@ namespace Klementina
             using (var qb = writer.Write("https://example.com/كلمنتينة")) qb.Save(qr, ImageFormat.Png);
             Try("read qr", () => { var r = ImageOps.ReadCodes(new List<string> { qr }); if (r.ClipboardText != "https://example.com/كلمنتينة") throw new Exception("got " + r.ClipboardText); return r; });
             CodesAndMarks(dir);
+            WordCopies(dir);
             // compression levels (the Compress window's choices)
             for (int lv = 0; lv < 4; lv++)
             {
