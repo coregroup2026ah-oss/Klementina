@@ -1,5 +1,5 @@
 ; Installer for Klementina. Build with: installer\build-setup.cmd  (needs Inno Setup 6.7+)
-#define AppVersion "1.4.3"
+#define AppVersion "1.5.0"
 #define Root ".."
 #ifndef FfmpegDir
   #define FfmpegDir Root + "\vendor\ffmpeg"

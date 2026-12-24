@@ -122,11 +122,36 @@ namespace Klementina
             var pick = Pick(true);
             if (pick == null) return new OpResult { Quiet = true };
             pick.Frozen.Dispose();
-            string dest = Path.Combine(Folder(Environment.SpecialFolder.MyVideos), S.T("screen_record") + " " + Stamp() + ".mp4");
-            Recorder = new ScreenRecorder(pick.ScreenRect, dest);
+            Record(pick.ScreenRect, NewVideo());
+            return new OpResult { Quiet = true };
+        }
+
+        /// The one-key recording: the whole screen under the pointer, at once and with nothing to pick. While a
+        /// recording runs the same key pauses it, and goes on with it.
+        public static OpResult RecordOrPause(List<string> unused)
+        {
+            if (Recorder != null) { Recorder.TogglePause(); return new OpResult { Quiet = true }; }
+            if (Engines.Ffmpeg == null) throw new Exception(S.T("need_ffmpeg"));
+            var r = Screen.FromPoint(Cursor.Position).Bounds;
+            r.Width &= ~1; r.Height &= ~1;
+            Record(r, NewVideo());
+            return new OpResult { Quiet = true };
+        }
+
+        /// Ends the recording and opens the folder with the new video selected.
+        public static OpResult StopAndOpen(List<string> unused)
+        {
+            if (Recorder != null) Recorder.Stop(true);
+            return new OpResult { Quiet = true };
+        }
+
+        static string NewVideo() { return Path.Combine(Folder(Environment.SpecialFolder.MyVideos), S.T("screen_record") + " " + Stamp() + ".mp4"); }
+
+        static void Record(Rectangle area, string dest)
+        {
+            Recorder = new ScreenRecorder(area, dest);
             Recorder.Finished += () => Recorder = null;
             Recorder.Start();
-            return new OpResult { Quiet = true };
         }
     }
 
@@ -302,35 +327,64 @@ namespace Klementina
     }
 
     /// One screen recording: FFmpeg grabs the area (with the pointer) and the microphone, a small bar shows the time
-    /// and a Stop button, and an outline marks the area. Both stand outside the area, so neither is in the video. When
-    /// the area fills the screen there is no such place: the bar is then hidden from recordings, or, next to NVIDIA's
-    /// recorder (it stops as soon as a hidden window opens), left out: a short notice first, a red dot on the tray icon.
+    /// with Pause and Stop buttons, and an outline marks the area. Both stand outside the area, so neither is in the
+    /// video. When the area fills the screen there is no such place: the bar is then hidden from recordings, or, next
+    /// to NVIDIA's recorder (it stops as soon as a hidden window opens), left out: a short notice first, a red dot on
+    /// the tray icon, and the bar only while the recording is paused.
+    /// A pause ends the running part, and going on starts a new one: nothing shown in between is ever written to disk.
+    /// The parts are joined at the end.
     class ScreenRecorder
     {
+        /// What is recorded between two pauses, by an FFmpeg for the pictures and one for the sound.
+        class Part
+        {
+            public Process Video, Sound;
+            public string VideoFile, SoundFile;
+            // seconds on the Stopwatch clock: when it was started, when the first picture and the first sound were taken,
+            // and when the user paused or ended it (0: not yet)
+            public double Launched, VideoStart, SoundStart, Ended;
+            public double Seconds { get { return (Ended > 0 ? Ended : Clock()) - (VideoStart > 0 ? VideoStart : Launched); } }
+            public readonly ManualResetEvent Closed = new ManualResetEvent(false);
+        }
+
         public event Action Finished;
         readonly Rectangle area;
-        readonly string dest, tmpDir, mkv, micFile;
-        Process ff, micProc;
-        double videoStart, micStart;   // when the first picture and the first sound were taken (seconds on the Stopwatch clock)
+        readonly string dest, tmpDir;
+        readonly List<Part> parts = new List<Part>();
+        Part part;                     // the one being recorded; null during the notice and a pause
+        Thread preparing;
+        string mic, encoder, mouse, grabber;
+        List<string> grabbers;
+        int fps;
+        Size size;
         RecordBar bar;
+        bool pauseBar;                 // the bar is there only for the pause
         RecordOutline outline;
         RecordNotice notice;
         CursorHalo halo;
+        ScreenNudge nudge;
         readonly StringBuilder log = new StringBuilder();
-        bool stopping, withMic;
-        DateTime started;
+        bool stopping;
+        internal static Action<string> Reveal = Ui.RevealPath;   // self-test: no folder window
 
         public ScreenRecorder(Rectangle area, string dest)
         {
             this.area = area;
             this.dest = dest;
             tmpDir = Ops.TempDir();
-            mkv = Path.Combine(tmpDir, "rec.mkv");
-            micFile = Path.Combine(tmpDir, "mic.mkv");
         }
+
+        public bool Paused { get { return outline != null && part == null && !stopping; } }
+
+        /// The length of the video so far, without the pauses.
+        public TimeSpan Length { get { return TimeSpan.FromSeconds(parts.Sum(p => Math.Max(0, p.Seconds))); } }
 
         public void Start()
         {
+            // the slow questions (which microphone, encoder, grabber) are answered while the notice is on the screen
+            preparing = new Thread(Prepare) { IsBackground = true };
+            preparing.SetApartmentState(ApartmentState.STA);
+            preparing.Start();
             Point at;
             if (RecordBar.Place(area, out at) || !NvidiaRecorder.Present) { Begin(); return; }
             // the notice is gone before the first picture is taken
@@ -339,34 +393,123 @@ namespace Klementina
             notice.Show();
         }
 
+        /// Everything the parts share. They are joined without encoding again, so a setting changed during a pause
+        /// must not reach the next one.
+        void Prepare()
+        {
+            try
+            {
+                mic = Settings.RecordMic ? Microphone.DshowName(Settings.RecordMicName) : null;
+                fps = FramesFor(Settings.RecordFps, RefreshRate(area));
+                mouse = Settings.RecordCursor ? "1" : "0";
+                size = OutputSize(area.Size, Settings.RecordHeight);
+                encoder = Encoder.Args(Settings.RecordQuality);
+                grabbers = Grabbers(area);
+            }
+            catch (Exception ex) { lock (log) log.AppendLine(ex.Message); }
+        }
+
         void Begin()
         {
-            string mic = Settings.RecordMic ? Microphone.DshowName(Settings.RecordMicName) : null;
-            // The microphone is recorded by an FFmpeg of its own. In one process FFmpeg holds the pictures back until the
-            // sound catches up, and Windows hands the sound over in half-second pieces: the video froze twice a second.
-            if (mic != null) StartMic(mic);
+            preparing.Join();
             bool ok = false;
-            foreach (var g in Grabbers(area))
-                if (StartFfmpeg(g)) { ok = true; break; }
-            if (!ok) { StopProcess(micProc); Fail(); return; }
-            withMic = micProc != null && !micProc.HasExited;
-            if (Settings.RecordMic && !withMic) Say(S.T("screen_record"), S.T("no_mic"), false);
-            started = DateTime.Now;
+            nudge = new ScreenNudge(area);
+            var first = NewPart();
+            if (grabbers != null)
+            {
+                StartSound(first);
+                foreach (var g in grabbers)
+                    if (StartVideo(g, first)) { grabber = g; ok = true; break; }
+            }
+            if (!ok) { StopProcess(first.Sound); Fail(); return; }
+            if (Settings.RecordMic && (first.Sound == null || first.Sound.HasExited)) Say(S.T("screen_record"), S.T("no_mic"), false);
+            part = first;
             outline = new RecordOutline(area);
             outline.Show();
             Point at;
             bool outside = RecordBar.Place(area, out at);
-            if (outside || !NvidiaRecorder.Present)
-            {
-                bar = new RecordBar(at, !outside, () => started, Stop);
-                bar.Show();
-            }
+            if (outside || !NvidiaRecorder.Present) ShowBar(at, !outside);
             // the yellow circle and click rings are real windows, so the recording sees them
             if (Settings.RecordHalo || Settings.RecordClicks)
             {
                 halo = new CursorHalo(Settings.RecordHalo, Settings.RecordClicks);
                 halo.Show();
             }
+        }
+
+        void ShowBar(Point at, bool hide)
+        {
+            bar = new RecordBar(at, hide, () => Length, () => Paused, PauseClicked, () => Stop());
+            bar.Show();
+        }
+
+        void PauseClicked()
+        {
+            TogglePause();
+            if (Program.App != null) Program.App.RecordingChanged();
+        }
+
+        Part NewPart()
+        {
+            int n = parts.Count;
+            var p = new Part { VideoFile = Path.Combine(tmpDir, "rec" + n + ".mkv"), SoundFile = Path.Combine(tmpDir, "mic" + n + ".mkv") };
+            parts.Add(p);
+            return p;
+        }
+
+        /// Pauses the recording, or goes on with it. Nothing happens before it has begun.
+        public void TogglePause()
+        {
+            if (stopping || outline == null) return;
+            if (part != null) Pause(); else Resume();
+        }
+
+        void Pause()
+        {
+            var p = part;
+            part = null;
+            End(p);
+            var th = new Thread(() =>
+            {
+                Close(p);
+                // only now, or the last pictures would show the bar
+                var o = outline;
+                if (o != null) try { o.BeginInvoke(new Action(ShowPauseBar)); } catch (InvalidOperationException) { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void ShowPauseBar()
+        {
+            if (!Paused || bar != null) return;
+            Point at;
+            RecordBar.Place(area, out at);
+            pauseBar = true;
+            ShowBar(at, false);
+        }
+
+        void Resume()
+        {
+            foreach (var before in parts) before.Closed.WaitOne(5000);     // the microphone is free again
+            RecordBar gone = pauseBar ? bar : null;
+            if (gone != null)
+            {
+                bar = null;
+                pauseBar = false;
+                gone.Opacity = 0;          // out of sight at once: Windows fades a closing window out
+                Thread.Sleep(80);
+            }
+            var next = NewPart();
+            StartSound(next);
+            // the same grabber as before: another one's pictures could not be joined to the first
+            bool ok = StartVideo(grabber, next) || StartVideo(grabber, next);
+            if (gone != null) gone.Close();
+            if (ok) { part = next; return; }
+            StopProcess(next.Sound);
+            next.Sound = null;
+            parts.Remove(next);
+            Stop();                        // what there is so far is kept
         }
 
         static string filters;
@@ -427,16 +570,11 @@ namespace Klementina
         const string FirstPicture = "setpts='PTS+0*if(eq(N,0),print(RTCTIME,16),0)'";
 
         /// Starts FFmpeg; false when it quits within the first second (a grabber or encoder it couldn't open).
-        bool StartFfmpeg(string grabber)
+        bool StartVideo(string grabber, Part to)
         {
-            ff = null;
-            videoStart = 0;
+            to.VideoStart = 0;
             lock (log) log.Clear();
-            int fps = FramesFor(Settings.RecordFps, RefreshRate(area));
-            string mouse = Settings.RecordCursor ? "1" : "0";
-            var size = OutputSize(area.Size, Settings.RecordHeight);
             string scale = size == area.Size ? "" : ",scale=" + size.Width + ":" + size.Height + ":flags=lanczos";
-            string encoder = Encoder.Args(Settings.RecordQuality);
             string args = "-hide_banner -loglevel error -y -thread_queue_size 1024 ";
             string pixels = " -pix_fmt yuv420p";
             LastGrabber = grabber;
@@ -466,31 +604,41 @@ namespace Klementina
                         "-offset_x " + area.X + " -offset_y " + area.Y + " -video_size " + area.Width + "x" + area.Height + " -i desktop " +
                         "-vf " + Ops.Q(FirstPicture + scale) + " ";
             // a steady frame rate: the grabbers deliver a picture when the screen changes, the video repeats the last one between
-            args += "-c:v " + encoder + pixels + " -fps_mode cfr -r " + fps + " " + Ops.Q(mkv);
+            args += "-c:v " + encoder + pixels + " -fps_mode cfr -r " + fps + " " + Ops.Q(to.VideoFile);
             var p = Launch(args, line =>
             {
                 double us;
-                if (videoStart > 0 || !Printed(line, out us)) return false;
-                videoStart = Clock() - ((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds - us / 1e6);
+                if (to.VideoStart > 0 || !Printed(line, out us)) return false;
+                to.VideoStart = Clock() - ((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds - us / 1e6);
                 return true;
             });
-            if (p.WaitForExit(1200)) { p.Dispose(); return false; }
-            ff = p;
-            ff.Exited += (s, e) => { var o = outline; if (!stopping && o != null) try { o.BeginInvoke(new Action(Stop)); } catch (InvalidOperationException) { } };
+            to.Launched = Clock();
+            for (int i = 0; i < 12; i++)
+            {
+                if (p.WaitForExit(100)) { p.Dispose(); return false; }
+                if (to.VideoStart == 0) nudge.Flip();
+            }
+            nudge.Hide();
+            to.Video = p;
+            // it quit on its own (not at a pause or the end): save what there is
+            Action lost = () => { if (part == to) Stop(); };
+            p.Exited += (s, e) => { var o = outline; if (part == to && o != null) try { o.BeginInvoke(lost); } catch (InvalidOperationException) { } };
             return true;
         }
 
         /// Records the microphone to a file of its own; its first sound's time comes on the same clock as Stopwatch.
-        void StartMic(string mic)
+        /// It has an FFmpeg of its own: in one process FFmpeg holds the pictures back until the sound catches up, and
+        /// Windows hands the sound over in half-second pieces, so the video froze twice a second.
+        void StartSound(Part to)
         {
-            micStart = 0;
-            micProc = Launch("-hide_banner -loglevel error -y -thread_queue_size 1024 -f dshow -audio_buffer_size 100 -i audio=" + Ops.Q(mic) +
-                " -copyts -af " + Ops.Q("asetpts='PTS+0*if(eq(N,0),print(T,16),0)'") + " -c:a aac -b:a 160k " + Ops.Q(micFile), line =>
+            if (mic == null) return;
+            to.Sound = Launch("-hide_banner -loglevel error -y -thread_queue_size 1024 -f dshow -audio_buffer_size 100 -i audio=" + Ops.Q(mic) +
+                " -copyts -af " + Ops.Q("asetpts='PTS+0*if(eq(N,0),print(T,16),0)'") + " -ar 48000 -ac 2 -c:a aac -b:a 160k " + Ops.Q(to.SoundFile), line =>
             {
                 double t;
-                if (micStart > 0 || !Printed(line, out t)) return false;
+                if (to.SoundStart > 0 || !Printed(line, out t)) return false;
                 double now = Clock();
-                micStart = Math.Abs(now - t) < 3 ? t : now - 0.1;    // a driver with a clock of its own: when it arrived
+                to.SoundStart = Math.Abs(now - t) < 3 ? t : now - 0.1;    // a driver with a clock of its own: when it arrived
                 return true;
             });
         }
@@ -535,6 +683,26 @@ namespace Klementina
             p.Dispose();
         }
 
+        /// The user's last moment in a part. FFmpeg writes on for a while after it is told to stop (Pack cuts that off),
+        /// but only as far as the last picture it was given: a still screen needs one now.
+        void End(Part p)
+        {
+            p.Ended = Clock();
+            nudge.Flip();
+            Thread.Sleep(30);
+            nudge.Flip();
+            nudge.Hide();
+        }
+
+        /// Closes a part; picture and sound are asked at once, so they end together.
+        static void Close(Part p)
+        {
+            AskToStop(p.Video);
+            StopProcess(p.Sound);
+            StopProcess(p.Video);
+            p.Closed.Set();
+        }
+
         /// The sound's place against the pictures, as FFmpeg input options: later sound waits, earlier sound is cut.
         internal static string MicOffset(double videoStart, double micStart)
         {
@@ -547,12 +715,13 @@ namespace Klementina
             string err;
             lock (log) err = log.ToString().Trim();
             var lines = err.Split('\n');
+            if (nudge != null) { nudge.Close(); nudge = null; }
             Cleanup();
             if (Finished != null) Finished();
             Say(S.T("failed"), lines.Length > 0 && lines[lines.Length - 1].Length > 0 ? lines[lines.Length - 1] : "FFmpeg", true);
         }
 
-        public void Stop()
+        public void Stop(bool open = false)
         {
             if (stopping) return;
             stopping = true;
@@ -563,38 +732,69 @@ namespace Klementina
                 if (Finished != null) Finished();
                 return;
             }
+            var last = part;
+            part = null;
+            if (last != null) End(last);
             if (bar != null) { bar.Close(); bar = null; }
             if (outline != null) { outline.Close(); outline = null; }
             if (halo != null) { halo.Close(); halo = null; }
-            var proc = ff;
-            var sound = micProc;
+            if (nudge != null) { nudge.Close(); nudge = null; }
             Program.RunWorker(() =>
             {
                 try
                 {
-                    AskToStop(proc);        // both at once, so picture and sound end together
-                    StopProcess(sound);
-                    StopProcess(proc);
-                    if (!File.Exists(mkv) || new FileInfo(mkv).Length == 0) throw new Exception(S.T("failed"));
-                    // the recording is written as MKV (safe if anything stops it midway), then moved into an MP4
-                    // that every phone and website plays
-                    bool joined = false;
-                    if (File.Exists(micFile) && new FileInfo(micFile).Length > 0)
-                    {
-                        try
-                        {
-                            Ops.Ffmpeg("-i " + Ops.Q(mkv) + " " + MicOffset(videoStart, micStart) + "-i " + Ops.Q(micFile) +
-                                       " -map 0:v -map 1:a -c copy -movflags +faststart " + Ops.Q(dest), dest);
-                            joined = true;
-                        }
-                        catch { Ops.TryDelete(dest); }     // unusable sound: keep the video
-                    }
-                    if (!joined) Ops.Ffmpeg("-i " + Ops.Q(mkv) + " -c copy -movflags +faststart " + Ops.Q(dest), dest);
-                    return new OpResult { Outputs = { dest } };
+                    if (last != null) Close(last);
+                    foreach (var p in parts) p.Closed.WaitOne(20000);
+                    Save();
+                    if (!open) return new OpResult { Outputs = { dest } };
+                    Reveal(dest);
+                    return new OpResult { Outputs = { dest }, Quiet = true };
                 }
                 finally { Cleanup(); }
             }, false);
             if (Finished != null) Finished();
+        }
+
+        static bool HasData(string file) { return File.Exists(file) && new FileInfo(file).Length > 0; }
+
+        /// The recording is written as MKV (safe if anything stops it midway), then moved into an MP4 that every phone
+        /// and website plays; several parts are put one after the other, without encoding again.
+        void Save()
+        {
+            var good = parts.Where(p => HasData(p.VideoFile)).ToList();
+            if (good.Count == 0) throw new Exception(S.T("failed"));
+            if (good.Count == 1) { Pack(good[0], dest, false); return; }
+            bool sound = good.Any(p => HasData(p.SoundFile));
+            var list = new List<string>();
+            foreach (var p in good)
+            {
+                string name = "part" + list.Count + ".mp4";
+                Pack(p, Path.Combine(tmpDir, name), sound);
+                list.Add("file '" + name + "'");
+            }
+            string listFile = Path.Combine(tmpDir, "parts.txt");
+            File.WriteAllLines(listFile, list);     // plain ASCII names, read from the list's own folder
+            Ops.Ffmpeg("-f concat -safe 0 -i " + Ops.Q(listFile) + " -map 0 -c copy -movflags +faststart " + Ops.Q(dest), dest);
+        }
+
+        /// One part as an MP4. needSound: silence takes the place of a missing sound, as all the parts must be alike.
+        void Pack(Part p, string to, bool needSound)
+        {
+            string end = " -movflags +faststart " + Ops.Q(to);
+            if (p.VideoStart > 0 && p.Ended > p.VideoStart + 0.1)
+                end = " -t " + (p.Ended - p.VideoStart).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + end;
+            if (HasData(p.SoundFile))
+            {
+                try
+                {
+                    Ops.Ffmpeg("-i " + Ops.Q(p.VideoFile) + " " + MicOffset(p.VideoStart, p.SoundStart) + "-i " + Ops.Q(p.SoundFile) + " -map 0:v -map 1:a -c copy" + end, to);
+                    return;
+                }
+                catch { Ops.TryDelete(to); }     // unusable sound: keep the video
+            }
+            if (needSound)
+                Ops.Ffmpeg("-i " + Ops.Q(p.VideoFile) + " -f lavfi -i anullsrc=r=48000:cl=stereo -map 0:v -map 1:a -c:v copy -c:a aac -b:a 160k -shortest" + end, to);
+            else Ops.Ffmpeg("-i " + Ops.Q(p.VideoFile) + " -c copy" + end, to);
         }
 
         void Cleanup() { Ops.TryDelete(tmpDir); }
@@ -671,12 +871,13 @@ namespace Klementina
         }
     }
 
-    /// Shown for a moment before a recording that has no bar: how to stop it.
+    /// Shown for a moment before a recording that has no bar: the keys that pause and end it.
     class RecordNotice : Form
     {
-        readonly System.Windows.Forms.Timer end = new System.Windows.Forms.Timer { Interval = 2200 };
-        readonly string keys = Settings.ScreenKeys ? Settings.HotkeyRecord : "";
+        readonly System.Windows.Forms.Timer end = new System.Windows.Forms.Timer { Interval = 1300 };
+        readonly List<string[]> rows = new List<string[]>();     // what a key does, the key
         static readonly Font Big = new Font("Segoe UI Semibold", 13f);
+        readonly int keyW, textW;
 
         public RecordNotice(Rectangle area)
         {
@@ -686,8 +887,15 @@ namespace Klementina
             ShowInTaskbar = false;
             DoubleBuffered = true;
             BackColor = Color.FromArgb(30, 22, 16);
-            int text = Math.Max(TextRenderer.MeasureText(S.T("stop_record"), Big).Width, TextRenderer.MeasureText(keys, Big).Width);
-            Size = new Size(text + 110, 84);
+            if (Settings.ScreenKeys && Settings.HotkeyFull.Length > 0) rows.Add(new[] { S.T("rec_pause"), Settings.HotkeyFull });
+            if (Settings.ScreenKeys && Settings.HotkeyStop.Length > 0) rows.Add(new[] { S.T("stop_record"), Settings.HotkeyStop });
+            if (rows.Count == 0) rows.Add(new[] { S.T("screen_record"), "" });
+            foreach (var r in rows)
+            {
+                textW = Math.Max(textW, TextRenderer.MeasureText(r[0], Big).Width);
+                keyW = Math.Max(keyW, r[1].Length > 0 ? TextRenderer.MeasureText(r[1], Big).Width : 0);
+            }
+            Size = new Size(82 + keyW + 14 + textW + 18, 84);
             var scr = Screen.FromRectangle(area).WorkingArea;
             Location = new Point(scr.X + (scr.Width - Width) / 2, scr.Y + 24);
             using (var gp = Theme.Round(new RectangleF(0, 0, Width, Height), 16)) Region = new Region(gp);
@@ -702,24 +910,28 @@ namespace Klementina
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            int icon = S.Rtl ? Width - 70 : 18;
-            using (var b = Art.RecordingFruit(52)) g.DrawImage(b, icon, 16, 52, 52);
-            var side = new Rectangle(S.Rtl ? 16 : 82, 0, Width - 98, Height);
-            var f = TextFormatFlags.NoPadding | (S.Rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter;
-            var top = keys.Length > 0 ? new Rectangle(side.X, 10, side.Width, 34) : side;
-            TextRenderer.DrawText(g, S.T("stop_record"), Big, top, Color.White, f | (S.Rtl ? TextFormatFlags.RightToLeft : 0));
-            if (keys.Length > 0) TextRenderer.DrawText(g, keys, Big, new Rectangle(side.X, 42, side.Width, 32), Theme.Warm1, f);
+            using (var b = Art.RecordingFruit(52)) g.DrawImage(b, S.Rtl ? Width - 70 : 18, 16, 52, 52);
+            var f = TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | (S.Rtl ? TextFormatFlags.Right : TextFormatFlags.Left);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                int y = rows.Count == 1 ? 26 : 10 + i * 32;
+                int kx = S.Rtl ? Width - 82 - keyW : 82, tx = S.Rtl ? 18 : 82 + keyW + 14;
+                TextRenderer.DrawText(g, rows[i][1], Big, new Rectangle(kx, y, keyW, 32), Theme.Warm1, f);
+                TextRenderer.DrawText(g, rows[i][0], Big, new Rectangle(tx, y, textW, 32), Color.White, f | (S.Rtl ? TextFormatFlags.RightToLeft : 0));
+            }
         }
     }
 
-    /// The small bar during a recording: a red dot, the time, and Stop.
+    /// The small bar during a recording: a red dot (amber in a pause), the time, Pause and Stop.
     class RecordBar : Form
     {
-        readonly Func<DateTime> started;
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 250 };
         readonly Label time;
 
-        static readonly Size BarSize = new Size(210, 44);
+        static string StopText { get { return "■  " + S.T("stop_record"); } }
+        /// The Stop button is as wide as its text in the user's language, and the bar as wide as that needs.
+        static int StopWidth { get { return Math.Max(96, TextRenderer.MeasureText(StopText, Theme.ButtonFont).Width + 22); } }
+        static Size BarSize { get { return new Size(156 + StopWidth, 44); } }
 
         /// A place on the screen outside the recorded area: above it, below, beside it, or on another screen.
         /// False when there is none; at is then the top of the screen, over the area.
@@ -727,7 +939,8 @@ namespace Klementina
         {
             var scr = Screen.FromRectangle(area).WorkingArea;
             var keep = Rectangle.Inflate(area, 4, 4);
-            int w = BarSize.Width, h = BarSize.Height;
+            var bar = BarSize;
+            int w = bar.Width, h = bar.Height;
             int x = Math.Max(scr.Left, Math.Min(scr.Right - w, area.X + (area.Width - w) / 2));
             int y = Math.Max(scr.Top, Math.Min(scr.Bottom - h, area.Y));
             var spots = new List<Point>
@@ -740,16 +953,17 @@ namespace Klementina
             foreach (var p in spots)
             {
                 at = p;
-                var r = new Rectangle(p, BarSize);
+                var r = new Rectangle(p, bar);
                 if (!r.IntersectsWith(keep) && Array.Exists(Screen.AllScreens, s => s.WorkingArea.Contains(r))) return true;
             }
             at = new Point(x, scr.Top + 8);
             return false;
         }
 
-        public RecordBar(Point at, bool hide, Func<DateTime> started, Action stop)
+        static readonly Color Red = Color.FromArgb(230, 40, 40), Amber = Color.FromArgb(255, 176, 32);
+
+        public RecordBar(Point at, bool hide, Func<TimeSpan> length, Func<bool> paused, Action pause, Action stop)
         {
-            this.started = started;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
@@ -758,27 +972,102 @@ namespace Klementina
             Size = BarSize;
             Location = at;
 
-            var dot = new Panel { Size = new Size(12, 12), Location = new Point(16, 16), BackColor = Color.FromArgb(230, 40, 40) };
+            var dot = new Panel { Size = new Size(12, 12), Location = new Point(16, 16), BackColor = Red };
             using (var gp = new GraphicsPath()) { gp.AddEllipse(0, 0, 12, 12); dot.Region = new Region(gp); }
             time = new Label { AutoSize = false, Size = new Size(70, 44), Location = new Point(34, 0), ForeColor = Color.White, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Consolas", 12f) };
-            var stopBtn = Theme.MakeButton("■  " + S.T("stop_record"), true);
-            stopBtn.Size = new Size(96, 32);
-            stopBtn.Location = new Point(Width - 96 - 6, 6);
+            var stopBtn = Theme.MakeButton(StopText, true);
+            stopBtn.Size = new Size(StopWidth, 32);
+            stopBtn.Location = new Point(Width - StopWidth - 6, 6);
             stopBtn.Click += (s, e) => stop();
-            Controls.AddRange(new Control[] { dot, time, stopBtn });
-            tick.Tick += (s, e) =>
+            var pauseBtn = new PauseButton { Size = new Size(36, 32), Location = new Point(stopBtn.Left - 40, 6) };
+            pauseBtn.Click += (s, e) => pause();
+            Controls.AddRange(new Control[] { dot, time, pauseBtn, stopBtn });
+            var tips = new ToolTip();
+            Func<string, string> key = k => Settings.ScreenKeys && k.Length > 0 ? "  " + k : "";
+            tips.SetToolTip(stopBtn, S.T("stop_record") + key(Settings.HotkeyStop));
+            bool? shown = null;
+            EventHandler show = (s, e) =>
             {
-                var t = DateTime.Now - started();
+                var t = length();
+                bool p = paused();
                 time.Text = ((int)t.TotalMinutes).ToString("00") + ":" + t.Seconds.ToString("00");
-                dot.Visible = t.Milliseconds < 600;   // gentle blink
+                dot.BackColor = p ? Amber : Red;
+                dot.Visible = p || t.Milliseconds < 600;   // gentle blink
+                if (shown == p) return;
+                shown = p;
+                pauseBtn.Paused = p;
+                pauseBtn.AccessibleName = S.T(p ? "rec_resume" : "rec_pause");
+                tips.SetToolTip(pauseBtn, pauseBtn.AccessibleName + key(Settings.HotkeyFull));
             };
+            show(null, null);
+            tick.Tick += show;
             tick.Start();
+            Disposed += (s, e) => tips.Dispose();
             if (hide) HandleCreated += (s, e) => CaptureExclusion.Apply(Handle);
             using (var gp = Theme.Round(new RectangleF(0, 0, Width, Height), 12)) Region = new Region(gp);
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override void Dispose(bool disposing) { if (disposing) tick.Dispose(); base.Dispose(disposing); }
+    }
+
+    /// Makes the screen draw itself again without anything to see: one all but transparent pixel comes or goes.
+    /// Windows hands a recorder a new picture only when the screen changes, so on a still one the first picture could
+    /// take seconds to come, and the last still seconds were missing from the video.
+    class ScreenNudge : Form
+    {
+        public ScreenNudge(Rectangle area)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            Opacity = 0.01;
+            MinimumSize = new Size(1, 1);
+            Bounds = new Rectangle(area.X, area.Y, 1, 1);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x20 | 0x80000 | 0x80 | 0x08000000; return cp; }   // transparent, layered, tool window, no activate
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        public void Flip() { Visible = !Visible; if (Visible) Update(); }
+    }
+
+    /// Two bars, or a triangle while the recording is paused.
+    class PauseButton : Button
+    {
+        bool paused;
+        public bool Paused { get { return paused; } set { paused = value; Invalidate(); } }
+
+        public PauseButton()
+        {
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = Color.FromArgb(62, 48, 38);
+            FlatAppearance.MouseOverBackColor = Color.FromArgb(84, 66, 53);
+            FlatAppearance.MouseDownBackColor = Color.FromArgb(50, 38, 30);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            float cx = Width / 2f, cy = Height / 2f;
+            if (paused)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.FillPolygon(Brushes.White, new[] { new PointF(cx - 5, cy - 7), new PointF(cx + 7, cy), new PointF(cx - 5, cy + 7) });
+            }
+            else
+            {
+                g.FillRectangle(Brushes.White, cx - 6, cy - 7, 4, 14);
+                g.FillRectangle(Brushes.White, cx + 2, cy - 7, 4, 14);
+            }
+        }
     }
 
     /// A thin outline just outside the area being recorded; clicks go through it.

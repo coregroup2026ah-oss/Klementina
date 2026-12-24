@@ -235,6 +235,11 @@ namespace Klementina
             { "sec_output", new[] { "الملفات الناتجة", "Output" } },
             { "screenshot", new[] { "لقطة شاشة", "Screenshot" } },
             { "screen_record", new[] { "تسجيل الشاشة", "Screen recording" } },
+            { "rec_full", new[] { "تسجيل الشاشة كلها", "Record the whole screen" } },
+            { "rec_area", new[] { "تسجيل جزء من الشاشة", "Record part of the screen" } },
+            { "rec_pause", new[] { "إيقاف مؤقت", "Pause" } },
+            { "rec_resume", new[] { "متابعة التسجيل", "Continue recording" } },
+            { "rec_paused", new[] { "التسجيل متوقف مؤقتاً", "Recording paused" } },
             { "stop_record", new[] { "إيقاف التسجيل", "Stop recording" } },
             { "screen_text", new[] { "نسخ النص من الشاشة", "Copy text from screen" } },
             { "pick_hint", new[] { "اسحب لتحديد منطقة · انقر على نافذة · Space للشاشة كاملة · Esc للإلغاء", "Drag to select an area · click a window · Space for the whole screen · Esc to cancel" } },
@@ -288,6 +293,8 @@ namespace Klementina
             { "dir_shots", new[] { "لقطات الشاشة", "Screenshots" } },
             { "dir_videos", new[] { "الفيديوهات", "Videos" } },
             { "hk_wheel", new[] { "عجلة كلمنتينة", "Klementina wheel" } },
+            { "hk_full", new[] { "الشاشة كلها: تسجيل وإيقاف مؤقت", "Whole screen: record, pause" } },
+            { "hk_stop", new[] { "إنهاء التسجيل وفتح مكانه", "End and open the folder" } },
             { "hk_none", new[] { "بدون", "None" } },
             { "hk_press", new[] { "اضغط الاختصار…", "Press the keys…" } },
             { "hk_need_mod", new[] { "أضف Ctrl أو Alt", "Add Ctrl or Alt" } },
@@ -319,6 +326,9 @@ namespace Klementina
             { "help_more", new[] {
                 "الشاشة (بدون أي ملف):\n      ‪Ctrl+Alt+S‬  ←  لقطة شاشة (تُنسخ وتُحفظ في مجلد الصور)\n      ‪Ctrl+Alt+R‬  ←  تسجيل الشاشة مع المايك، واضغطه مرة ثانية للإيقاف\n      ‪Ctrl+Alt+T‬  ←  نسخ النص من أي جزء من الشاشة\nاسحب لتحديد جزء، أو انقر على نافذة، أو اضغط المسافة للشاشة كاملة. يصل التسجيل إلى 320 إطاراً في الثانية وبدقة الشاشة حتى 4K.\n\nاضغط ‪Ctrl+Alt+§HK§‬ أو ‪Alt+Shift+§HK§‬ دون تحديد ملف، فتظهر عجلة فيها أدوات الشاشة والإعدادات. اسحب أي ملف إلى منتصفها لترى خياراته.\n\nمن الإعدادات ← «التسجيل والاختصارات» تختار أي اختصار تريده، والمايكروفون، وحجم الفيديو، ومكان حفظ اللقطات والفيديوهات. وتصل للإعدادات أيضاً من عجلة الإجراءات أو من زر الإعدادات هنا.\n\nلقفل ملف PDF بكلمة سر أو إزالتها: افتح عجلة الأدوات على الملف.",
                 "Screen (no file needed):\n      Ctrl+Alt+S  →  Screenshot (copied and saved to Pictures)\n      Ctrl+Alt+R  →  Record the screen with the microphone; press again to stop\n      Ctrl+Alt+T  →  Copy text from any part of the screen\nDrag to pick an area, click a window, or press Space for the whole screen. Recordings go up to 320 frames per second, at the screen's own size up to 4K.\n\nPress Ctrl+Alt+§HK§ (or Alt+Shift+§HK§) with no file selected to open a wheel with the screen tools and Settings. Drag any file onto its middle to see its options.\n\nIn Settings → Recording & shortcuts you pick any shortcut you like, the microphone, the video size and where screenshots and videos are saved. Settings also opens from the Actions wheel and from the Settings button here.\n\nTo lock a PDF with a password or remove one, open the Tools wheel on the file." } },
+            { "help_rec", new[] {
+                "      ‪§KF§‬  ←  تسجيل الشاشة كلها فوراً، واضغطه مرة ثانية للإيقاف المؤقت، ومرة ثالثة للمتابعة\n      ‪§KE§‬  ←  إنهاء التسجيل وفتح مجلده",
+                "      §KF§  →  Record the whole screen at once; press again to pause, and once more to continue\n      §KE§  →  End the recording and open its folder" } },
             { "help_close", new[] { "فهمت", "Got it" } },
         };
 
@@ -401,24 +411,15 @@ namespace Klementina
         /// that looks like an old default isn't replaced twice).
         static string WithKeys(string t)
         {
-            if (t.IndexOf("Ctrl+Alt+", System.StringComparison.Ordinal) < 0 && t.IndexOf("§HK§", System.StringComparison.Ordinal) < 0) return t;
+            if (t.IndexOf("Ctrl+Alt+", System.StringComparison.Ordinal) < 0 && t.IndexOf('§') < 0) return t;
             t = t.Replace("Ctrl+Alt+S / R / T", "§K3§").Replace("Ctrl+Alt+§HK§", "§KW§").Replace("Alt+Shift+§HK§", "§KA§")
                  .Replace("Ctrl+Alt+S", "§KS§").Replace("Ctrl+Alt+R", "§KR§").Replace("Ctrl+Alt+T", "§KT§");
             System.Func<string, string> show = k => k.Length > 0 ? k : "—";
-            return t.Replace("§K3§", Three(show(Settings.HotkeyShot), show(Settings.HotkeyRecord), show(Settings.HotkeyText)))
+            return t.Replace("§K3§", show(Settings.HotkeyFull) + " / " + show(Settings.HotkeyShot))
+                    .Replace("§KF§", show(Settings.HotkeyFull)).Replace("§KE§", show(Settings.HotkeyStop))
                     .Replace("§KW§", show(Settings.HotkeyWheel)).Replace("§KA§", "Alt+Shift+" + Settings.HotkeyLetter)
                     .Replace("§KS§", show(Settings.HotkeyShot)).Replace("§KR§", show(Settings.HotkeyRecord)).Replace("§KT§", show(Settings.HotkeyText))
                     .Replace("§HK§", Settings.HotkeyLetter);
-        }
-
-        /// "Ctrl+Alt+S / R / T" when the three share their modifiers, else each one in full.
-        static string Three(string a, string b, string c)
-        {
-            int i = a.LastIndexOf('+');
-            string pre = i > 0 ? a.Substring(0, i + 1) : null;
-            if (pre != null && b.StartsWith(pre) && c.StartsWith(pre) && b.IndexOf('+', pre.Length) < 0 && c.IndexOf('+', pre.Length) < 0)
-                return a + " / " + b.Substring(pre.Length) + " / " + c.Substring(pre.Length);
-            return a + " / " + b + " / " + c;
         }
 
         public static string F(string key, params object[] args)

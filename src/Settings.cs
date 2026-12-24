@@ -29,8 +29,12 @@ namespace Klementina
         public static bool DragEnabled = true;
         public static bool HotkeyEnabled = true;
         // shortcuts, as "Ctrl+Alt+Z" (empty: none); the user records any combination in Settings
-        public const string DefWheel = "Ctrl+Alt+Z", DefShot = "Ctrl+Alt+S", DefRecord = "Ctrl+Alt+R", DefText = "Ctrl+Alt+T";
-        public static string HotkeyWheel = DefWheel, HotkeyShot = DefShot, HotkeyRecord = DefRecord, HotkeyText = DefText;
+        public const string DefWheel = "Ctrl+Alt+Z", DefShot = "Alt+Shift+S", DefRecord = "Ctrl+Alt+R", DefText = "Ctrl+Alt+T",
+                            DefFull = "Alt+F8", DefStop = "Alt+S";
+        public const string OldShot = "Ctrl+Alt+S";     // the screenshot shortcut before 1.5; it still works beside the new one
+        public static string HotkeyWheel = DefWheel, HotkeyShot = DefShot, HotkeyRecord = DefRecord, HotkeyText = DefText,
+                             HotkeyFull = DefFull, HotkeyStop = DefStop;     // record the whole screen / pause, end the recording
+        public static string[] ScreenHotkeys { get { return new[] { HotkeyShot, HotkeyFull, HotkeyStop, HotkeyRecord, HotkeyText }; } }
         /// The key of the wheel shortcut ("Z"), for texts and the second wheel shortcut Alt+Shift+key.
         public static string HotkeyLetter { get { int i = HotkeyWheel.LastIndexOf('+'); return i >= 0 ? HotkeyWheel.Substring(i + 1) : HotkeyWheel; } }
         public static bool ScreenKeys = true, RecordMic = true, CheckUpdates = true;
@@ -73,6 +77,8 @@ namespace Klementina
                 if (d.TryGetValue("hk_shot", out v) && Hotkey.Valid(v)) HotkeyShot = v;
                 if (d.TryGetValue("hk_record", out v) && Hotkey.Valid(v)) HotkeyRecord = v;
                 if (d.TryGetValue("hk_text", out v) && Hotkey.Valid(v)) HotkeyText = v;
+                if (d.TryGetValue("hk_full", out v)) { if (Hotkey.Valid(v)) HotkeyFull = v; } else NewShortcuts();
+                if (d.TryGetValue("hk_stop", out v) && Hotkey.Valid(v)) HotkeyStop = v;
                 int rh;
                 if (d.TryGetValue("rec_height", out v) && int.TryParse(v, out rh) && System.Array.IndexOf(RecordHeights, rh) >= 0) RecordHeight = rh;
                 if (d.TryGetValue("rec_mic_name", out v)) RecordMicName = v;
@@ -99,6 +105,17 @@ namespace Klementina
             catch { }
         }
 
+        /// Settings saved before 1.5: the screenshot moves to its new shortcut unless the user had chosen another, and
+        /// a new shortcut that the user already gave to something else stays off.
+        internal static void NewShortcuts()
+        {
+            var mine = new List<string> { HotkeyWheel, "Alt+Shift+" + HotkeyLetter, HotkeyRecord, HotkeyText };
+            if (Hotkey.Same(HotkeyShot, OldShot) && !mine.Exists(k => Hotkey.Same(k, DefShot))) HotkeyShot = DefShot;
+            mine.Add(HotkeyShot);
+            HotkeyFull = mine.Exists(k => Hotkey.Same(k, DefFull)) ? "" : DefFull;
+            HotkeyStop = mine.Exists(k => Hotkey.Same(k, DefStop)) ? "" : DefStop;
+        }
+
         public static void Save()
         {
             try
@@ -112,6 +129,8 @@ namespace Klementina
                     "hk_shot=" + HotkeyShot,
                     "hk_record=" + HotkeyRecord,
                     "hk_text=" + HotkeyText,
+                    "hk_full=" + HotkeyFull,
+                    "hk_stop=" + HotkeyStop,
                     "rec_height=" + RecordHeight,
                     "rec_mic_name=" + RecordMicName,
                     "shot_dir=" + ShotDir,

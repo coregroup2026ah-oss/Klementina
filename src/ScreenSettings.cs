@@ -13,7 +13,7 @@ namespace Klementina
     {
         public event Action Saved;
 
-        const int Col = 362, Gap = 16, Margin0 = 20, Top0 = 108, CardH = 380;
+        const int Col = 362, Gap = 16, Margin0 = 20, Top0 = 108, CardH = 424;
 
         static Label Text0(string t, int w, int h = 24)
         {
@@ -61,14 +61,16 @@ namespace Klementina
             {
                 new { Label = S.T("hk_wheel"), Value = Settings.HotkeyWheel, Def = Settings.DefWheel },
                 new { Label = S.T("screenshot"), Value = Settings.HotkeyShot, Def = Settings.DefShot },
-                new { Label = S.T("screen_record"), Value = Settings.HotkeyRecord, Def = Settings.DefRecord },
+                new { Label = S.T("hk_full"), Value = Settings.HotkeyFull, Def = Settings.DefFull },
+                new { Label = S.T("hk_stop"), Value = Settings.HotkeyStop, Def = Settings.DefStop },
+                new { Label = S.T("rec_area"), Value = Settings.HotkeyRecord, Def = Settings.DefRecord },
                 new { Label = S.T("screen_text"), Value = Settings.HotkeyText, Def = Settings.DefText },
             };
             var boxes = new List<HotkeyBox>();
             var tips = new ToolTip();
             for (int i = 0; i < rows.Length; i++)
             {
-                int y = 54 + i * 58;
+                int y = 52 + i * 48;
                 Place(keys, Text0(rows[i].Label, 130, 40), 18, y - 4, 130);
                 var box = Place(keys, new HotkeyBox { Default = rows[i].Def, Value = rows[i].Value, Height = 30 }, 154, y + 2, 150);
                 boxes.Add(box);
@@ -81,7 +83,7 @@ namespace Klementina
                 tips.SetToolTip(reset, S.T("hk_default") + ": " + rows[i].Def);
                 reset.Click += (s, e) => box.Value = box.Default;
             }
-            var hint = Place(keys, Text0(S.T("hk_hint"), Col - 36, 120), 18, 54 + 4 * 58 + 4, Col - 36);
+            var hint = Place(keys, Text0(S.T("hk_hint"), Col - 36, 74), 18, 52 + 6 * 48 + 4, Col - 36);
             hint.ForeColor = Theme.Muted;
             hint.TextAlign = S.Rtl ? ContentAlignment.TopRight : ContentAlignment.TopLeft;
 
@@ -136,8 +138,10 @@ namespace Klementina
                         if (Hotkey.Same(picked[i], picked[j])) { MessageBox.Show(this, S.T("hk_dup") + "\n" + picked[i], Text); return; }
                 Settings.HotkeyWheel = boxes[0].Value;
                 Settings.HotkeyShot = boxes[1].Value;
-                Settings.HotkeyRecord = boxes[2].Value;
-                Settings.HotkeyText = boxes[3].Value;
+                Settings.HotkeyFull = boxes[2].Value;
+                Settings.HotkeyStop = boxes[3].Value;
+                Settings.HotkeyRecord = boxes[4].Value;
+                Settings.HotkeyText = boxes[5].Value;
                 Settings.RecordMicName = mic.SelectedIndex > 0 ? (string)mic.SelectedItem : "";
                 Settings.RecordHeight = Settings.RecordHeights[Math.Max(0, res.SelectedIndex)];
                 Settings.ShotDir = Chosen(shots.Text, Environment.SpecialFolder.MyPictures);

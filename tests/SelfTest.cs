@@ -64,6 +64,200 @@ namespace Klementina
             while (Application.OpenForms.Cast<Form>().Any(f => f is RecordNotice)) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
         }
 
+        static void Pump(int ms)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < ms) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+        }
+
+        /// The average colour of one spot in every picture of a video.
+        static List<Color> Spot(string video, Rectangle r, string raw)
+        {
+            string log;
+            Ops.TryDelete(raw);
+            Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -y -i " + Ops.Q(video) + " -an -vf crop=" + r.Width + ":" + r.Height + ":" + r.X + ":" + r.Y + ",scale=1:1:flags=area -f rawvideo -pix_fmt rgb24 " + Ops.Q(raw), out log);
+            var b = File.ReadAllBytes(raw);
+            return Enumerable.Range(0, b.Length / 3).Select(i => Color.FromArgb(b[i * 3], b[i * 3 + 1], b[i * 3 + 2])).ToList();
+        }
+
+        static bool Near(Color a, Color b, int d) { return Math.Abs(a.R - b.R) <= d && Math.Abs(a.G - b.G) <= d && Math.Abs(a.B - b.B) <= d; }
+
+        static double Seconds(string ffmpegLog, string what)
+        {
+            var m = System.Text.RegularExpressions.Regex.Matches(ffmpegLog, what);
+            if (m.Count == 0) return 0;
+            var g = m[m.Count - 1].Groups;
+            return int.Parse(g[1].Value) * 3600 + int.Parse(g[2].Value) * 60 + double.Parse(g[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        static void Press(params byte[] keys)
+        {
+            foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
+            foreach (var k in keys.Reverse()) keybd_event(k, 0, 2, UIntPtr.Zero);
+        }
+
+        static int RecordTests(string od)
+        {
+            Settings.Load(); Settings.Lang = "ar"; Engines.Refresh(); Native.MakeDpiAware();
+            Directory.CreateDirectory(od);
+            int ok = 0, bad = 0;
+            Action<string, bool, string> check = (name, pass, info) => { if (pass) ok++; else bad++; Console.WriteLine((pass ? "ok   " : "FAIL ") + name + "  " + info); };
+            const string time = @"(\d+):(\d+):([\d.]+)";
+            var scr = Screen.PrimaryScreen.Bounds;
+            Settings.CheckUpdates = false; Settings.FirstRun = false; Settings.ScreenKeys = true; Settings.HotkeyEnabled = false;
+            Settings.RecordHeight = 0; Settings.RecordHalo = Settings.RecordClicks = false;
+
+            // 1. settings from before 1.5
+            Action<string, string, string, string> old = (w, s, r, t) => { Settings.HotkeyWheel = w; Settings.HotkeyShot = s; Settings.HotkeyRecord = r; Settings.HotkeyText = t; Settings.NewShortcuts(); };
+            old("Ctrl+Alt+Z", "Ctrl+Alt+S", "Ctrl+Alt+R", "Ctrl+Alt+T");
+            check("old settings: defaults", Settings.HotkeyShot == "Alt+Shift+S" && Settings.HotkeyFull == "Alt+F8" && Settings.HotkeyStop == "Alt+S", string.Join(" ", Settings.ScreenHotkeys));
+            old("Ctrl+Alt+Z", "PrintScreen", "Alt+F8", "Ctrl+Alt+T");
+            check("old settings: the user's own", Settings.HotkeyShot == "PrintScreen" && Settings.HotkeyFull == "" && Settings.HotkeyStop == "Alt+S", string.Join(" ", Settings.ScreenHotkeys));
+            old("Ctrl+Shift+S", "Ctrl+Alt+S", "Alt+S", "Ctrl+Alt+T");
+            check("old settings: taken by the wheel", Settings.HotkeyShot == "Ctrl+Alt+S" && Settings.HotkeyFull == "Alt+F8" && Settings.HotkeyStop == "", string.Join(" ", Settings.ScreenHotkeys));
+            Settings.HotkeyStop = "Alt+S";
+            old("Ctrl+Alt+Z", "Ctrl+Alt+S", "Ctrl+Alt+R", "Ctrl+Alt+T");
+
+            // 2. a pause: red before it, green while it lasts, blue after it. No green and no bar may be in the video.
+            var mark = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(scr.X + 300, scr.Y + 240, 320, 200), TopMost = true, ShowInTaskbar = false };
+            var bars = typeof(ScreenRecorder).GetField("bar", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            foreach (var c in new[] { new { Name = "area", Area = new Rectangle(scr.X + 260, scr.Y + 200, 640, 360), Nvidia = false, Mic = false },
+                                      new { Name = "whole screen beside NVIDIA", Area = scr, Nvidia = true, Mic = true },
+                                      new { Name = "whole screen", Area = scr, Nvidia = false, Mic = true } })
+            {
+                NvidiaRecorder.Pretend = c.Nvidia;
+                Settings.RecordMic = c.Mic;
+                string v = Path.Combine(od, "pause-" + c.Name.Replace(' ', '-') + ".mp4");
+                Ops.TryDelete(v);
+                Program.TestResults.Clear();
+                mark.BackColor = Color.Red; mark.Show(); Pump(200);
+                var rec = new ScreenRecorder(c.Area, v);
+                rec.Start(); AfterNotice();
+                Pump(1500);
+                bool barBefore = bars.GetValue(rec) != null;
+                rec.TogglePause();
+                bool paused = rec.Paused;
+                Pump(700);                                  // the last pictures are being written
+                mark.BackColor = Color.Lime; Pump(1500);
+                var l1 = rec.Length; Pump(300); bool stands = rec.Length == l1;
+                var pb = bars.GetValue(rec) as Form;
+                Rectangle barAt = pb == null ? Rectangle.Empty : pb.Bounds;
+                if (pb != null) using (var b = new Bitmap(barAt.Width, barAt.Height)) { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(barAt.Location, Point.Empty, b.Size); b.Save(Path.Combine(od, "bar-paused.png"), ImageFormat.Png); }
+                mark.BackColor = Color.Blue; Pump(300);
+                double asked = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+                rec.TogglePause();
+                bool on = !rec.Paused, barAfter = bars.GetValue(rec) != null;
+                Pump(1200);
+                var all = rec.Length;
+                var plist = (System.Collections.IList)typeof(ScreenRecorder).GetField("parts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(rec);
+                double began = (double)plist[plist.Count - 1].GetType().GetField("VideoStart").GetValue(plist[plist.Count - 1]);
+                rec.Stop();
+                string log; int code = Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(v) + " -f null -", out log);
+                string errs; Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v) + " -f null -", out errs);
+                double len = Seconds(log, "Duration: " + time);
+                var spot = Spot(v, new Rectangle(scr.X + 420 - c.Area.X, scr.Y + 320 - c.Area.Y, 40, 40), Path.Combine(od, "spot.raw"));
+                int red = spot.Count(q => q.R > 180 && q.G < 80 && q.B < 80), green = spot.Count(q => q.G > 150 && q.R < 120), blue = spot.Count(q => q.B > 180 && q.G < 80 && q.R < 80);
+                int inVideo = 0;
+                if (c.Area == scr && barAt != Rectangle.Empty) inVideo = Spot(v, new Rectangle(barAt.X - scr.X + 4, barAt.Y - scr.Y + 14, 8, 16), Path.Combine(od, "spot.raw")).Count(q => Near(q, Color.FromArgb(30, 22, 16), 5));
+                string sound = "";
+                bool soundOk = !c.Mic || !log.Contains("Audio:");
+                if (c.Mic && log.Contains("Audio:"))
+                {
+                    string al; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(v) + " -vn -f null -", out al);
+                    double a = Seconds(al, "time=" + time);
+                    soundOk = Math.Abs(a - len) < 0.3;
+                    sound = "  sound " + a.ToString("0.00");
+                }
+                check("pause: " + c.Name, code == 0 && errs.Trim().Length == 0 && paused && stands && on && red > 0 && blue > 0 && green == 0 && inVideo == 0 && soundOk && Math.Abs(len - all.TotalSeconds) < 0.15 && barBefore == !c.Nvidia && barAt != Rectangle.Empty && barAfter == !c.Nvidia,
+                      "red/green/blue " + red + "/" + green + "/" + blue + " of " + spot.Count + "  bar in video " + inVideo + "  shown " + all.TotalSeconds.ToString("0.00") + " s  video " + len.ToString("0.00") + sound +
+                      "  goes on after " + (began - asked).ToString("0.00") + " s  " + ScreenRecorder.LastGrabber + (errs.Trim().Length > 0 ? "  " + errs.Trim().Split('\n')[0] : "") + string.Join(" ", Program.TestResults.SelectMany(r => r.Errors)));
+            }
+            // ended during a pause; and three parts, one of them without sound
+            NvidiaRecorder.Pretend = false;
+            string v2 = Path.Combine(od, "ended-in-pause.mp4"); Ops.TryDelete(v2);
+            var rp = new ScreenRecorder(new Rectangle(scr.X + 260, scr.Y + 200, 640, 360), v2);
+            rp.Start(); Pump(800); rp.TogglePause(); Pump(200); rp.TogglePause(); Pump(600); rp.TogglePause(); Pump(900);
+            foreach (var f in Directory.GetFiles((string)typeof(ScreenRecorder).GetField("tmpDir", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(rp), "mic1.mkv")) File.WriteAllText(f, "");
+            var shown2 = rp.Length;
+            rp.Stop();
+            string log2, errs2; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(v2), out log2);
+            Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v2) + " -f null -", out errs2);
+            check("ended in a pause, one part silent", File.Exists(v2) && errs2.Trim().Length == 0 && log2.Contains("Audio:") && Math.Abs(Seconds(log2, "Duration: " + time) - shown2.TotalSeconds) < 0.15 && !Application.OpenForms.Cast<Form>().Any(f => f is RecordBar || f is RecordOutline),
+                  "shown " + shown2.TotalSeconds.ToString("0.00") + "  video " + Seconds(log2, "Duration: " + time).ToString("0.00") + " " + errs2.Trim());
+            NvidiaRecorder.Pretend = null;
+            mark.Hide();
+
+            // 3. the real keys, with the real tray program
+            string opened = null;
+            ScreenRecorder.Reveal = f => opened = f;
+            Settings.VideoDir = Path.Combine(od, "videos"); Settings.ShotDir = Path.Combine(od, "shots"); Settings.RecordMic = true;
+            Settings.HotkeyRecord = Settings.HotkeyText = "";      // the installed Klementina holds them
+            Program.App = new App();
+            var other = new HotkeyWindow();
+            Func<bool> altSFree = () => { bool free = other.Register(1, Hotkey.ModAlt, (uint)Keys.S); other.UnregisterAll(); return free; };
+            bool freeBefore = altSFree();
+            Pump(300);
+            double t0 = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+            Press(0x12, 0x77); Pump(300);
+            bool started = ScreenTools.Recording; AfterNotice(); Pump(1000);
+            var rk = ScreenTools.Recorder;
+            var pl = rk == null ? null : (System.Collections.IList)typeof(ScreenRecorder).GetField("parts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(rk);
+            double firstPicture = pl == null || pl.Count == 0 ? -1 : (double)pl[0].GetType().GetField("VideoStart").GetValue(pl[0]) - t0;
+            bool heldDuring = !altSFree();
+            Press(0x12, 0x77); Pump(900);
+            bool pausedK = rk != null && rk.Paused;
+            Press(0x12, 0x77); Pump(1200);
+            bool onK = rk != null && !rk.Paused;
+            Press(0x12, 0x53); Pump(4000);
+            check("Alt+F8, again, again, Alt+S", started && pausedK && onK && !ScreenTools.Recording && opened != null && File.Exists(opened), "first picture " + firstPicture.ToString("0.00") + " s after the key  opened " + (opened != null));
+            check("Alt+S only while recording", freeBefore && heldDuring && altSFree(), freeBefore + " " + heldDuring);
+            bool picker = false;
+            var closer = new Timer { Interval = 100 };
+            closer.Tick += (s, e) => { var f = Application.OpenForms.Cast<Form>().FirstOrDefault(x => x is ScreenPicker); if (f != null) { picker = true; closer.Stop(); f.Close(); } };
+            closer.Start();
+            Press(0x12, 0x10, 0x53); Pump(1500);
+            closer.Dispose();
+            check("Alt+Shift+S", picker, "");
+            Program.App.ExitThread();
+            Program.App = null;
+            Pump(200);
+
+            foreach (var lang in new[] { "ar", "en", "de" })
+            {
+                Settings.Lang = lang;
+                using (var h = new HelpForm())
+                {
+                    h.Show(); Application.DoEvents();
+                    using (var b = new Bitmap(h.Width, h.Height)) { h.DrawToBitmap(b, new Rectangle(Point.Empty, h.Size)); b.Save(Path.Combine(od, "help-" + lang + ".png"), ImageFormat.Png); }
+                }
+                using (var n = new RecordNotice(scr))
+                using (var b = new Bitmap(n.Width, n.Height)) { n.Show(); Application.DoEvents(); n.DrawToBitmap(b, new Rectangle(Point.Empty, n.Size)); b.Save(Path.Combine(od, "notice-" + lang + ".png"), ImageFormat.Png); }
+            }
+            // the bar in every language, one under the other: no text may be cut
+            using (var sheet = new Bitmap(520, 44 * S.Languages.Length))
+            {
+                using (var g = Graphics.FromImage(sheet)) g.Clear(Color.Gray);
+                bool fits = true;
+                for (int i = 0; i < S.Languages.Length; i++)
+                {
+                    Settings.Lang = S.Languages[i][0];
+                    using (var rb = new RecordBar(new Point(scr.X + 40, scr.Y + 40), false, () => TimeSpan.FromSeconds(754), () => i % 2 == 0, () => { }, () => { }))
+                    {
+                        rb.Show(); Application.DoEvents();
+                        var stopBtn = rb.Controls.OfType<Button>().First(x => !(x is PauseButton));
+                        fits &= TextRenderer.MeasureText(stopBtn.Text, stopBtn.Font).Width + 8 <= stopBtn.Width && stopBtn.Right <= rb.Width;
+                        rb.DrawToBitmap(sheet, new Rectangle(0, i * 44, rb.Width, rb.Height));
+                    }
+                }
+                sheet.Save(Path.Combine(od, "bars.png"), ImageFormat.Png);
+                check("the bar's text fits in every language", fits, "");
+            }
+            Settings.Lang = "ar";
+            using (var ri = Art.RecordingFruit(32, true)) ri.Save(Path.Combine(od, "tray-paused.png"), ImageFormat.Png);
+            Console.WriteLine("PASS " + ok + "  FAIL " + bad);
+            return bad == 0 ? 0 : 1;
+        }
+
         /// How many of this program's open windows are hidden from recordings.
         static int HiddenWindows()
         {
@@ -457,6 +651,7 @@ namespace Klementina
                 }
                 return 0;
             }
+            if (args[0] == "--record-tests") return RecordTests(args[1]); // --record-tests <out dir>: one-key recording, pausing, shortcuts (takes the screen for a minute)
             if (args[0] == "--screen-tests") // --screen-tests <out dir> <pdf>: picker, OCR, recording, PDF lock, update check
             {
                 Settings.Load(); Settings.Lang = "ar"; Engines.Refresh(); Native.MakeDpiAware();
@@ -618,7 +813,7 @@ namespace Klementina
                 Settings.HotkeyShot = "Ctrl+Shift+F1"; Settings.HotkeyWheel = "Win+Q";
                 string hm1 = S.T("help_more"), sk = S.T("set_screen_keys");
                 check("texts follow shortcuts", hm1.Contains("Ctrl+Shift+F1") && !hm1.Contains("Ctrl+Alt+S") && hm1.Contains("Win+Q") && hm1.Contains("Alt+Shift+Q") &&
-                      sk.Contains("Ctrl+Shift+F1 / Ctrl+Alt+R / Ctrl+Alt+T"), sk);
+                      sk.Contains("Alt+F8 / Ctrl+Shift+F1"), sk);
                 Settings.HotkeyShot = oldShot; Settings.HotkeyWheel = oldWheel;
 
                 // 10. a fast recording with the microphone, while something moves: count the pictures that really differ (a

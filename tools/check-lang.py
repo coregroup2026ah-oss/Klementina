@@ -1,7 +1,7 @@
 """Checks the language files in lang/ against the English texts in src/Strings.cs.
 
 For every lang/<code>.txt it reports keys that are missing, unknown or duplicated, and texts whose
-placeholders ({0}, {1}, ... and §HK§) or line breaks (\\n) differ from English.
+placeholders ({0}, {1}, ... and §HK§, §KF§, §KE§) or line breaks (\\n) differ from English.
 Run from the repository root:  python tools/check-lang.py
 """
 import os
@@ -38,7 +38,7 @@ def english():
 
 
 def marks(t):
-    return sorted(re.findall(r'\{\d\}|§HK§|Ctrl\+Alt\+S / R / T|Ctrl\+Alt\+[SRT]\b', t)), t.count(BS + 'n')
+    return sorted(re.findall(r'\{\d\}|§HK§|§K[FE]§|Ctrl\+Alt\+S / R / T|Ctrl\+Alt\+[SRT]\b', t)), t.count(BS + 'n')
 
 
 def main():

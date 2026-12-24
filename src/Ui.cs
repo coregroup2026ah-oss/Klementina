@@ -459,8 +459,8 @@ namespace Klementina
             using (var b = Fruit(size)) return Icon.FromHandle(b.GetHicon());
         }
 
-        /// The tangerine with a red dot: a recording is running.
-        public static Bitmap RecordingFruit(int size)
+        /// The tangerine with a red dot: a recording is running (amber: paused).
+        public static Bitmap RecordingFruit(int size, bool paused = false)
         {
             var b = Fruit(size);
             using (var g = Hq(b))
@@ -468,14 +468,14 @@ namespace Klementina
                 float d = size * 0.5f, at = size - d - 0.5f;
                 using (var edge = new SolidBrush(Color.White)) g.FillEllipse(edge, at, at, d, d);
                 float t = Math.Max(1, size * 0.05f);
-                using (var red = new SolidBrush(Color.FromArgb(225, 30, 30))) g.FillEllipse(red, at + t, at + t, d - 2 * t, d - 2 * t);
+                using (var red = new SolidBrush(paused ? Color.FromArgb(255, 176, 32) : Color.FromArgb(225, 30, 30))) g.FillEllipse(red, at + t, at + t, d - 2 * t, d - 2 * t);
             }
             return b;
         }
 
-        public static Icon RecordingIcon(int size)
+        public static Icon RecordingIcon(int size, bool paused)
         {
-            using (var b = RecordingFruit(size)) return Icon.FromHandle(b.GetHicon());
+            using (var b = RecordingFruit(size, paused)) return Icon.FromHandle(b.GetHicon());
         }
 
         // ---------------- installer artwork ----------------

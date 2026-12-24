@@ -77,7 +77,7 @@ namespace Klementina
         int jobs;
         string lastOutput, lastLink;
         Action lastClick;
-        readonly Icon plainIcon = Art.AppIcon(32), recordingIcon = Art.RecordingIcon(32);
+        readonly Icon plainIcon = Art.AppIcon(32), recordingIcon = Art.RecordingIcon(32, false), pausedIcon = Art.RecordingIcon(32, true);
         bool outsideDown;   // empty wheel: a press outside it may be the start of a drag onto it
 
         public App()
@@ -126,9 +126,11 @@ namespace Klementina
             {
                 if (paused) return;
                 if (id == 1 || id == 5) OnHotkey();
-                else if (id == 2) RunScreen(ScreenTools.Screenshot);
+                else if (id == 2 || id == 8) RunScreen(ScreenTools.Screenshot);
                 else if (id == 3) RunScreen(ScreenTools.ToggleRecording);
                 else if (id == 4) RunScreen(ScreenTools.CopyText);
+                else if (id == 6) RunScreen(ScreenTools.RecordOrPause);
+                else if (id == 7) RunScreen(ScreenTools.StopAndOpen);
             };
             ApplyHotkey();
             // while a shortcut box in the settings waits for keys, Klementina's own shortcuts step aside
@@ -157,7 +159,16 @@ namespace Klementina
             var menu = new ContextMenuStrip { RightToLeft = S.Rtl ? RightToLeft.Yes : RightToLeft.No };
             Func<string, string> keys = k => Settings.ScreenKeys && k.Length > 0 ? "\t" + k : "";
             menu.Items.Add(S.T("screenshot") + keys(Settings.HotkeyShot), null, (s, e) => RunScreen(ScreenTools.Screenshot));
-            menu.Items.Add(S.T(ScreenTools.Recording ? "stop_record" : "screen_record") + keys(Settings.HotkeyRecord), null, (s, e) => RunScreen(ScreenTools.ToggleRecording));
+            if (ScreenTools.Recording)
+            {
+                menu.Items.Add(S.T(ScreenTools.Recorder.Paused ? "rec_resume" : "rec_pause") + keys(Settings.HotkeyFull), null, (s, e) => RunScreen(ScreenTools.RecordOrPause));
+                menu.Items.Add(S.T("stop_record") + keys(Settings.HotkeyStop), null, (s, e) => RunScreen(ScreenTools.StopAndOpen));
+            }
+            else
+            {
+                menu.Items.Add(S.T("rec_full") + keys(Settings.HotkeyFull), null, (s, e) => RunScreen(ScreenTools.RecordOrPause));
+                menu.Items.Add(S.T("rec_area") + keys(Settings.HotkeyRecord), null, (s, e) => RunScreen(ScreenTools.ToggleRecording));
+            }
             menu.Items.Add(S.T("screen_text") + keys(Settings.HotkeyText), null, (s, e) => RunScreen(ScreenTools.CopyText));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(S.T("tray_help"), null, (s, e) => ShowHelp());
@@ -170,7 +181,20 @@ namespace Klementina
             var old = tray.ContextMenuStrip;
             tray.ContextMenuStrip = menu;
             if (old != null) old.Dispose();
+            StopKey();
             UpdateTray();
+        }
+
+        /// The recording was paused or continued from its bar.
+        public void RecordingChanged() { BuildMenu(); }
+
+        /// The shortcut that ends a recording is taken only while one runs: Alt+S means something in many programs
+        /// (Outlook sends the mail with it). False when another program holds it.
+        bool StopKey()
+        {
+            uint m, k;
+            hotkey.Unregister(7);
+            return !Settings.ScreenKeys || !ScreenTools.Recording || !Hotkey.Parse(Settings.HotkeyStop, out m, out k) || hotkey.Register(7, m | Hotkey.NoRepeat, k);
         }
 
         void TogglePause()
@@ -184,8 +208,10 @@ namespace Klementina
         void UpdateTray()
         {
             bool rec = ScreenTools.Recording;      // the icon shows it, and a click on it stops the recording
-            tray.Icon = rec ? recordingIcon : plainIcon;
-            string t = rec ? S.T("stop_record") + (Settings.ScreenKeys && Settings.HotkeyRecord.Length > 0 ? "  " + Settings.HotkeyRecord : "") : jobs > 0 ? S.T("working") : paused ? S.T("paused") : S.T("tray_tip");
+            bool still = rec && ScreenTools.Recorder.Paused;
+            tray.Icon = still ? pausedIcon : rec ? recordingIcon : plainIcon;
+            Func<string, string> key = k => Settings.ScreenKeys && k.Length > 0 ? "  " + k : "";
+            string t = still ? S.T("rec_paused") + key(Settings.HotkeyFull) : rec ? S.T("stop_record") + key(Settings.HotkeyStop) : jobs > 0 ? S.T("working") : paused ? S.T("paused") : S.T("tray_tip");
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 
@@ -209,7 +235,7 @@ namespace Klementina
                 string alt = "Alt+Shift+" + Settings.HotkeyLetter;
                 uint m, k;
                 if (!Hotkey.Same(alt, Settings.HotkeyWheel) && Hotkey.Parse(alt, out m, out k) &&
-                    !new[] { Settings.HotkeyShot, Settings.HotkeyRecord, Settings.HotkeyText }.Any(h => Hotkey.Same(h, alt)))
+                    !(Settings.ScreenKeys && Settings.ScreenHotkeys.Any(h => Hotkey.Same(h, alt))))
                     hotkey.Register(5, m | Hotkey.NoRepeat, k);
             }
             if (Settings.ScreenKeys)
@@ -217,6 +243,11 @@ namespace Klementina
                 reg(2, Settings.HotkeyShot);
                 reg(3, Settings.HotkeyRecord);
                 reg(4, Settings.HotkeyText);
+                reg(6, Settings.HotkeyFull);
+                reg(7, Settings.HotkeyStop);     // is it free? then it is let go until a recording runs
+                StopKey();
+                uint m, k;
+                if (Hotkey.Same(Settings.HotkeyShot, Settings.DefShot) && Hotkey.Parse(Settings.OldShot, out m, out k)) hotkey.Register(8, m | Hotkey.NoRepeat, k);
             }
             if (warn && taken.Count > 0)
                 Notify("كلمنتينة · Klementina", S.F("hk_taken", string.Join(S.Rtl ? "، " : ", ", taken)), null, ToolTipIcon.Warning);
@@ -404,6 +435,11 @@ namespace Klementina
             return ok;
         }
 
+        public void Unregister(int id)
+        {
+            if (ids.Remove(id)) Native.UnregisterHotKey(Handle, id);
+        }
+
         public void UnregisterAll()
         {
             foreach (int id in ids) Native.UnregisterHotKey(Handle, id);
@@ -419,6 +455,14 @@ namespace Klementina
 
     class HelpForm : Form
     {
+        /// The screen part, with the one-key recording first under its heading.
+        internal static string ScreenHelp()
+        {
+            string t = S.T("help_more");
+            int i = t.IndexOf('\n');
+            return t.Substring(0, i + 1) + "      " + S.T("help_rec").TrimStart() + "\n" + t.Substring(i + 1);
+        }
+
         public HelpForm()
         {
             Text = "كلمنتينة · Klementina";
@@ -444,11 +488,11 @@ namespace Klementina
                 ForeColor = Color.FromArgb(110, 80, 60), AutoSize = true, Location = new Point(112, 64),
             };
             string body = string.Format(S.T("help_body"), Settings.KeyLabel(Settings.KeyConvert), Settings.KeyLabel(Settings.KeyTools), Settings.KeyLabel(Settings.KeyActions))
-                + "\n\n" + S.T("help_more");
+                + "\n\n" + ScreenHelp();
             // the text decides the window height (long languages wrap more)
             int textH = TextRenderer.MeasureText(body, Font, new Size(572, 0), TextFormatFlags.WordBreak).Height + 8;
             ClientSize = new Size(620, 112 + textH + 72);
-            var text = new Label { Text = body, Location = new Point(24, 112), Size = new Size(572, textH), ForeColor = Color.FromArgb(50, 34, 24) };
+            var text = new Label { Text = body, UseMnemonic = false, Location = new Point(24, 112), Size = new Size(572, textH), ForeColor = Color.FromArgb(50, 34, 24) };
             var ok = new Button
             {
                 Text = S.T("help_close"), Size = new Size(120, 36), Location = new Point(476, 112 + textH + 18),
@@ -607,7 +651,8 @@ namespace Klementina
             };
             int screenTop = Top0 + 182 + 14 + 178 + 14;
             var screen = new CardPanel(S.T("sec_screen")) { Location = new Point(x1, screenTop), Size = new Size(full, 216) };
-            var screenKeys = toggleIn(screen, 0, 3, 48, S.T("set_screen_keys"), Settings.ScreenKeys);
+            // the keys on a line of their own: wrapped in the middle, right-to-left text tears them apart
+            var screenKeys = toggleIn(screen, 0, 3, 48, S.T("set_screen_keys").Replace(" (", "\n("), Settings.ScreenKeys);
             var updates = toggleIn(screen, 1, 3, 48, S.T("set_updates"), Settings.CheckUpdates);
             // the rest (every shortcut, the microphone, the video size, the folders) in a window of its own
             var more = Theme.MakeButton(S.T("set_screen_more"), false);
@@ -663,8 +708,7 @@ namespace Klementina
                 Settings.Lang = S.Languages[Math.Max(0, lang.SelectedIndex)][0];
                 Settings.DragEnabled = drag.Checked;
                 Settings.HotkeyEnabled = hk.Checked;
-                var others = new[] { Settings.HotkeyShot, Settings.HotkeyRecord, Settings.HotkeyText };
-                if (letter.Value.Length > 0 && others.Any(o => Hotkey.Same(o, letter.Value))) { MessageBox.Show(this, S.T("hk_dup") + "\n" + letter.Value, Text); return; }
+                if (letter.Value.Length > 0 && Settings.ScreenHotkeys.Any(o => Hotkey.Same(o, letter.Value))) { MessageBox.Show(this, S.T("hk_dup") + "\n" + letter.Value, Text); return; }
                 Settings.HotkeyWheel = letter.Value;
                 Settings.KeyConvert = keyNames[kc.SelectedIndex];
                 Settings.KeyTools = keyNames[kt.SelectedIndex];
