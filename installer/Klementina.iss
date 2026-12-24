@@ -13,6 +13,7 @@ AppVerName=كلمنتينة Klementina {#AppVersion}
 AppPublisher=Bayder Technology
 AppCopyright=© 2026 Bayder Technology
 VersionInfoCompany=Bayder Technology
+VersionInfoProductName=Klementina
 VersionInfoVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\Klementina
 DisableProgramGroupPage=yes
