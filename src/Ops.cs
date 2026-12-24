@@ -12,7 +12,8 @@ namespace Klementina
     static class Engines
     {
         public static string Ffmpeg, Edge, Qpdf, Vtracer;
-        public static bool Word, Excel, PowerPoint, Heic;
+        public static bool Word, Excel, PowerPoint;
+        public static volatile bool Heic;
 
         public static void Refresh()
         {
@@ -20,7 +21,7 @@ namespace Klementina
             string app = AppDomain.CurrentDomain.BaseDirectory;
             Qpdf = FirstExisting(Path.Combine(app, @"qpdf\qpdf.exe"), Path.GetFullPath(Path.Combine(app, @"..\vendor\qpdf\qpdf.exe")));
             Vtracer = FirstExisting(Path.Combine(app, @"vtracer\vtracer.exe"), Path.GetFullPath(Path.Combine(app, @"..\vendor\vtracer\vtracer.exe")));
-            Heic = ImageOps.CanWriteHeic();
+            ThreadPool.QueueUserWorkItem(_ => Heic = AskHeic());
             Word = Type.GetTypeFromProgID("Word.Application") != null;
             Excel = Type.GetTypeFromProgID("Excel.Application") != null;
             PowerPoint = Type.GetTypeFromProgID("PowerPoint.Application") != null;
@@ -28,6 +29,31 @@ namespace Klementina
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft\Edge\Application\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe"));
+        }
+
+        /// Whether Windows can write HEIC, asked in a process of its own: where the HEIF extension is installed without an
+        /// encoder for it, trying it leaves .NET's clean-up stuck for as long as the process lives.
+        public static bool AskHeic()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(typeof(Engines).Assembly.Location, "--can-heic") { UseShellExecute = false, CreateNoWindow = true };
+                using (var p = Process.Start(psi))
+                {
+                    if (p.WaitForExit(10000)) return p.ExitCode == HeicYes;
+                    p.Kill();
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        const int HeicYes = 10;
+
+        /// The answering side; the process ends at once, without waiting for any clean-up.
+        public static void AnswerHeic()
+        {
+            Native.TerminateProcess(Native.GetCurrentProcess(), (uint)(ImageOps.CanWriteHeic() ? HeicYes : HeicYes + 1));
         }
 
         public static bool Has(string need)

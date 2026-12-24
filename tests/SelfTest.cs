@@ -96,6 +96,79 @@ namespace Klementina
             foreach (var k in keys.Reverse()) keybd_event(k, 0, 2, UIntPtr.Zero);
         }
 
+        /// How much of the taskbar looks as it did in an earlier picture, 0 to 1.
+        static double Same(Bitmap a, Bitmap b)
+        {
+            int same = 0, all = 0;
+            for (int y = 2; y < a.Height; y += 4) for (int x = 2; x < a.Width; x += 4) { all++; if (Near(a.GetPixel(x, y), b.GetPixel(x, y), 24)) same++; }
+            return all == 0 ? 0 : same / (double)all;
+        }
+
+        static Bitmap Shot(Rectangle r)
+        {
+            var b = new Bitmap(r.Width, r.Height);
+            using (var g = Graphics.FromImage(b)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+            return b;
+        }
+
+        /// A window as large as the screen makes Windows take the taskbar away, as for a film: a whole-screen recording must not.
+        static void TaskbarTest(string od, Action<string, bool, string> check)
+        {
+            var scr = Screen.PrimaryScreen.Bounds;
+            var work = Screen.PrimaryScreen.WorkingArea;
+            var bar = Rectangle.FromLTRB(scr.Left, work.Bottom, scr.Right, scr.Bottom);
+            if (bar.Height < 20) { Console.WriteLine("skip taskbar: not at the bottom of the main screen, or hiding by itself"); return; }
+            NvidiaRecorder.Pretend = true;
+            string v = Path.Combine(od, "taskbar.mp4"), last = Path.Combine(od, "taskbar-last.png"), log;
+            Ops.TryDelete(v);
+            using (var before = Shot(bar))
+            {
+                var rec = new ScreenRecorder(scr, v);
+                rec.Start(); AfterNotice(); Pump(2500);
+                double during, paused, video = 0;
+                using (var b = Shot(bar)) { during = Same(before, b); b.Save(Path.Combine(od, "taskbar-during.png"), ImageFormat.Png); }
+                rec.TogglePause(); Pump(1200);
+                using (var b = Shot(bar)) paused = Same(before, b);
+                rec.Stop();
+                Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -y -sseof -0.3 -i " + Ops.Q(v) + " -frames:v 1 " + Ops.Q(last), out log);
+                if (File.Exists(last)) using (var f = new Bitmap(last)) if (f.Size == scr.Size) using (var c = f.Clone(new Rectangle(0, bar.Y - scr.Y, bar.Width, bar.Height), PixelFormat.Format32bppArgb)) video = Same(before, c);
+                check("the taskbar stays during a whole-screen recording", during > 0.9 && paused > 0.9 && video > 0.9,
+                      "same during " + during.ToString("0.00") + "  in the pause " + paused.ToString("0.00") + "  in the video " + video.ToString("0.00"));
+            }
+            NvidiaRecorder.Pretend = null;
+        }
+
+        /// True when .NET's clean-up of unused objects runs to its end.
+        static bool CleanUpRuns()
+        {
+            GC.Collect(); GC.Collect();
+            var th = new System.Threading.Thread(GC.WaitForPendingFinalizers) { IsBackground = true };
+            th.SetApartmentState(System.Threading.ApartmentState.MTA);
+            th.Start();
+            return th.Join(4000);
+        }
+
+        /// Windows' HEIF codec can leave that clean-up stuck. Starting must not cause it, and recording must begin all the same.
+        static void StuckTest(string od, Action<string, bool, string> check)
+        {
+            Engines.Refresh(); Pump(2500);
+            check("the start leaves nothing stuck", CleanUpRuns(), "heic " + Engines.Heic);
+            Program.TestResults.Clear();
+            ImageOps.CanWriteHeic();
+            bool runs = CleanUpRuns();
+            Settings.RecordMic = true;
+            NvidiaRecorder.Pretend = true;
+            string v = Path.Combine(od, "stuck.mp4"); Ops.TryDelete(v);
+            var scr = Screen.PrimaryScreen.Bounds;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var rec = new ScreenRecorder(scr, v);
+            rec.Start(); AfterNotice();
+            long began = sw.ElapsedMilliseconds;
+            Pump(800); rec.Stop();
+            NvidiaRecorder.Pretend = null;
+            check("recording begins with the clean-up " + (runs ? "running" : "stuck"), File.Exists(v) && began < 8000, "after " + began + " ms");
+        }
+
         static int RecordTests(string od)
         {
             Settings.Load(); Settings.Lang = "ar"; Engines.Refresh(); Native.MakeDpiAware();
@@ -153,7 +226,7 @@ namespace Klementina
                 double began = (double)plist[plist.Count - 1].GetType().GetField("VideoStart").GetValue(plist[plist.Count - 1]);
                 rec.Stop();
                 string log; int code = Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(v) + " -f null -", out log);
-                string errs; Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v) + " -f null -", out errs);
+                string errs; Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v) + " -enc_time_base demux -f null -", out errs);
                 double len = Seconds(log, "Duration: " + time);
                 var spot = Spot(v, new Rectangle(scr.X + 420 - c.Area.X, scr.Y + 320 - c.Area.Y, 40, 40), Path.Combine(od, "spot.raw"));
                 int red = spot.Count(q => q.R > 180 && q.G < 80 && q.B < 80), green = spot.Count(q => q.G > 150 && q.R < 120), blue = spot.Count(q => q.B > 180 && q.G < 80 && q.R < 80);
@@ -181,43 +254,48 @@ namespace Klementina
             var shown2 = rp.Length;
             rp.Stop();
             string log2, errs2; Ops.Run(Engines.Ffmpeg, "-hide_banner -i " + Ops.Q(v2), out log2);
-            Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v2) + " -f null -", out errs2);
+            Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -i " + Ops.Q(v2) + " -enc_time_base demux -f null -", out errs2);
             check("ended in a pause, one part silent", File.Exists(v2) && errs2.Trim().Length == 0 && log2.Contains("Audio:") && Math.Abs(Seconds(log2, "Duration: " + time) - shown2.TotalSeconds) < 0.15 && !Application.OpenForms.Cast<Form>().Any(f => f is RecordBar || f is RecordOutline),
                   "shown " + shown2.TotalSeconds.ToString("0.00") + "  video " + Seconds(log2, "Duration: " + time).ToString("0.00") + " " + errs2.Trim());
             NvidiaRecorder.Pretend = null;
             mark.Hide();
+            TaskbarTest(od, check);
 
             // 3. the real keys, with the real tray program
             string opened = null;
             ScreenRecorder.Reveal = f => opened = f;
             Settings.VideoDir = Path.Combine(od, "videos"); Settings.ShotDir = Path.Combine(od, "shots"); Settings.RecordMic = true;
-            Settings.HotkeyRecord = Settings.HotkeyText = "";      // the installed Klementina holds them
+            Settings.HotkeyRecord = Settings.HotkeyText = "";
+            // not the usual keys: the installed Klementina holds those, and would record
+            Settings.HotkeyFull = "Ctrl+Alt+Shift+F8"; Settings.HotkeyStop = "Ctrl+Alt+Shift+F9"; Settings.HotkeyShot = "Ctrl+Alt+Shift+F10";
             Program.App = new App();
             var other = new HotkeyWindow();
-            Func<bool> altSFree = () => { bool free = other.Register(1, Hotkey.ModAlt, (uint)Keys.S); other.UnregisterAll(); return free; };
+            uint stopMods, stopKey;
+            Hotkey.Parse(Settings.HotkeyStop, out stopMods, out stopKey);
+            Func<bool> altSFree = () => { bool free = other.Register(1, stopMods, stopKey); other.UnregisterAll(); return free; };
             bool freeBefore = altSFree();
             Pump(300);
             double t0 = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
-            Press(0x12, 0x77); Pump(300);
+            Press(0x11, 0x12, 0x10, 0x77); Pump(300);
             bool started = ScreenTools.Recording; AfterNotice(); Pump(1000);
             var rk = ScreenTools.Recorder;
             var pl = rk == null ? null : (System.Collections.IList)typeof(ScreenRecorder).GetField("parts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(rk);
             double firstPicture = pl == null || pl.Count == 0 ? -1 : (double)pl[0].GetType().GetField("VideoStart").GetValue(pl[0]) - t0;
             bool heldDuring = !altSFree();
-            Press(0x12, 0x77); Pump(900);
+            Press(0x11, 0x12, 0x10, 0x77); Pump(900);
             bool pausedK = rk != null && rk.Paused;
-            Press(0x12, 0x77); Pump(1200);
+            Press(0x11, 0x12, 0x10, 0x77); Pump(1200);
             bool onK = rk != null && !rk.Paused;
-            Press(0x12, 0x53); Pump(4000);
-            check("Alt+F8, again, again, Alt+S", started && pausedK && onK && !ScreenTools.Recording && opened != null && File.Exists(opened), "first picture " + firstPicture.ToString("0.00") + " s after the key  opened " + (opened != null));
-            check("Alt+S only while recording", freeBefore && heldDuring && altSFree(), freeBefore + " " + heldDuring);
+            Press(0x11, 0x12, 0x10, 0x78); Pump(4000);
+            check("record key, again, again, stop key", started && pausedK && onK && !ScreenTools.Recording && opened != null && File.Exists(opened), "first picture " + firstPicture.ToString("0.00") + " s after the key  opened " + (opened != null));
+            check("stop key only while recording", freeBefore && heldDuring && altSFree(), freeBefore + " " + heldDuring);
             bool picker = false;
             var closer = new Timer { Interval = 100 };
             closer.Tick += (s, e) => { var f = Application.OpenForms.Cast<Form>().FirstOrDefault(x => x is ScreenPicker); if (f != null) { picker = true; closer.Stop(); f.Close(); } };
             closer.Start();
-            Press(0x12, 0x10, 0x53); Pump(1500);
+            Press(0x11, 0x12, 0x10, 0x79); Pump(1500);
             closer.Dispose();
-            check("Alt+Shift+S", picker, "");
+            check("screenshot key", picker, "");
             Program.App.ExitThread();
             Program.App = null;
             Pump(200);
@@ -424,6 +502,7 @@ namespace Klementina
         {
             // in tests, UI errors must surface as exceptions, never as dialogs on the user's screen
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            if (args[0] == "--can-heic") { Engines.AnswerHeic(); return 0; }
             if (args[0] == "--sel") // print what ExplorerSel sees for every Explorer window and the desktop
             {
                 Native.EnumWindowsAll(h =>
@@ -652,6 +731,16 @@ namespace Klementina
                 return 0;
             }
             if (args[0] == "--record-tests") return RecordTests(args[1]); // --record-tests <out dir>: one-key recording, pausing, shortcuts (takes the screen for a minute)
+            if (args[0] == "--taskbar-test")
+            {
+                Settings.Load(); Settings.Lang = "ar"; Settings.RecordMic = false; Settings.RecordHeight = 0; Engines.Refresh(); Native.MakeDpiAware();
+                Directory.CreateDirectory(args[1]);
+                int failed = 0;
+                Action<string, bool, string> say = (name, pass, info) => { if (!pass) failed++; Console.WriteLine((pass ? "ok   " : "FAIL ") + name + "  " + info); Console.Out.Flush(); };
+                TaskbarTest(args[1], say);
+                StuckTest(args[1], say);
+                Native.TerminateProcess(Native.GetCurrentProcess(), (uint)failed);      // the clean-up may be stuck
+            }
             if (args[0] == "--screen-tests") // --screen-tests <out dir> <pdf>: picker, OCR, recording, PDF lock, update check
             {
                 Settings.Load(); Settings.Lang = "ar"; Engines.Refresh(); Native.MakeDpiAware();

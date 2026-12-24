@@ -352,7 +352,7 @@ namespace Klementina
         readonly string dest, tmpDir;
         readonly List<Part> parts = new List<Part>();
         Part part;                     // the one being recorded; null during the notice and a pause
-        Thread preparing;
+        readonly ManualResetEvent prepared = new ManualResetEvent(false);
         string mic, encoder, mouse, grabber;
         List<string> grabbers;
         int fps;
@@ -382,7 +382,7 @@ namespace Klementina
         public void Start()
         {
             // the slow questions (which microphone, encoder, grabber) are answered while the notice is on the screen
-            preparing = new Thread(Prepare) { IsBackground = true };
+            var preparing = new Thread(Prepare) { IsBackground = true };
             preparing.SetApartmentState(ApartmentState.STA);
             preparing.Start();
             Point at;
@@ -407,11 +407,13 @@ namespace Klementina
                 grabbers = Grabbers(area);
             }
             catch (Exception ex) { lock (log) log.AppendLine(ex.Message); }
+            finally { prepared.Set(); }
         }
 
         void Begin()
         {
-            preparing.Join();
+            // not Join: a thread that used COM ends only after .NET's clean-up has run, and a picture codec can hold that up for good
+            prepared.WaitOne();
             bool ok = false;
             nudge = new ScreenNudge(area);
             var first = NewPart();
@@ -1070,16 +1072,23 @@ namespace Klementina
         }
     }
 
-    /// A thin outline just outside the area being recorded; clicks go through it.
+    /// A thin outline just outside the area being recorded; clicks go through it. Around a whole screen it would only
+    /// be drawn past the edges, and Windows takes the taskbar away for a window that large (as for a film): there it
+    /// is a single see-through pixel.
     class RecordOutline : Form
     {
+        readonly bool whole;
+
         public RecordOutline(Rectangle area)
         {
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             ShowInTaskbar = false;
-            Bounds = Rectangle.Inflate(area, 3, 3);
+            var around = Rectangle.Inflate(area, 3, 3);
+            whole = Array.Exists(Screen.AllScreens, s => around.Contains(s.Bounds));
+            MinimumSize = new Size(1, 1);
+            Bounds = whole ? new Rectangle(area.X, area.Y, 1, 1) : around;
             BackColor = Color.Magenta;
             TransparencyKey = Color.Magenta;
         }
@@ -1093,6 +1102,7 @@ namespace Klementina
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (whole) return;
             using (var p = new Pen(Color.FromArgb(230, 40, 40), 3) { DashStyle = DashStyle.Dash })
                 e.Graphics.DrawRectangle(p, 1, 1, Width - 3, Height - 3);
         }

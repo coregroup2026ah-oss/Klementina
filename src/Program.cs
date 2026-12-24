@@ -39,6 +39,7 @@ namespace Klementina
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--can-heic") { Engines.AnswerHeic(); return; }
             if (args.Length == 2 && args[0] == "--write-icon") { Art.WriteIco(args[1]); return; }
             if (args.Length == 2 && args[0] == "--installer-art") { Art.WriteInstallerArt(args[1]); return; }
 
