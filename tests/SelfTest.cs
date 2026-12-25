@@ -797,6 +797,27 @@ namespace Klementina
                 check("ocr arabic", text.Contains("جامعة القدس المفتوحة"), "");
                 check("ocr english", text.Contains("Klementina converts files offline"), "");
 
+                // 2b. commands, a path and a mixed line, as small as on the screen: letters taken for Arabic digits must not turn the line round
+                foreach (var t in new[] { "shutdown /r /fw /t 1", @"C:\Windows\System32", "اكتب الأمر ipconfig /all ثم اضغط Enter" })
+                {
+                    bool rtl = t[0] > 0x600;
+                    var how = TextFormatFlags.NoPrefix | (rtl ? TextFormatFlags.RightToLeft : 0);
+                    string line = Path.Combine(od, "ocr-line.png");
+                    using (var f = new Font("Segoe UI", 9f))
+                    {
+                        var size = TextRenderer.MeasureText(t, f, new Size(3000, 100), how);
+                        using (var b = new Bitmap(size.Width + 12, size.Height + 12))
+                        using (var big = new Bitmap(b.Width * 2, b.Height * 2))
+                        {
+                            using (var g = Graphics.FromImage(b)) { g.Clear(Color.White); TextRenderer.DrawText(g, t, f, new Rectangle(6, 6, size.Width, size.Height), Color.Black, Color.White, how); }
+                            using (var g = Graphics.FromImage(big)) { g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.DrawImage(b, 0, 0, big.Width, big.Height); }
+                            big.Save(line, ImageFormat.Png);
+                        }
+                    }
+                    string got = PdfOps.OcrText(line);
+                    check("ocr line " + t, got == t, got);
+                }
+
                 // 3. recording: 3 seconds of a corner of the screen, with the bar and outline
                 string video = Path.Combine(od, "rec.mp4");
                 Ops.TryDelete(video);

@@ -571,10 +571,14 @@ namespace Klementina
                     foreach (var line in main.Lines)
                     {
                         List<OcrWord> ws = line.Words.ToList();
-                        if (arRes != null && enRes != null && CountLetters(line.Text, true) == 0)
+                        if (arRes != null && enRes != null)
                         {
-                            var eng = SameLineWords(enRes, line);
-                            if (eng != null) ws = eng;
+                            if (ArabicLetters(line.Text) == 0 && (CountLetters(line.Text, false) > 0 || CountLetters(line.Text, true) == 0))
+                            {
+                                var eng = SameLineWords(enRes, line);
+                                if (eng != null) ws = eng;
+                            }
+                            else ws = LatinRunsFromEnglish(ws, enRes);
                         }
                         if (ws.Count == 0) continue;
                         double top = ws.Min(w => w.BoundingRect.Y), bottom = ws.Max(w => w.BoundingRect.Y + w.BoundingRect.Height);
@@ -590,8 +594,46 @@ namespace Klementina
             }
         }
 
+        /// Arabic letters only. The Arabic reader takes Latin strokes for Arabic digits (f → ٢, 1 → ١), so a digit
+        /// alone doesn't make a word or a line Arabic.
+        static int ArabicLetters(string s)
+        {
+            return s.Count(c => (c >= 0x0621 && c <= 0x064A && c != 0x0640) || (c >= 0x066E && c <= 0x06D3) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC));
+        }
+
+        /// In an Arabic line, a stretch of Latin words is taken whole from the English reader: the Arabic one turns
+        /// "/r" into "r/" and joins or splits such words in its own way.
+        static List<OcrWord> LatinRunsFromEnglish(List<OcrWord> line, OcrResult en)
+        {
+            if (line.Count == 0) return line;
+            double top = line.Min(w => w.BoundingRect.Y), bottom = line.Max(w => w.BoundingRect.Y + w.BoundingRect.Height);
+            var sorted = line.OrderBy(w => w.BoundingRect.X).ToList();
+            var result = new List<OcrWord>();
+            for (int i = 0; i < sorted.Count; )
+            {
+                int j = i;
+                while (j < sorted.Count && ArabicLetters(sorted[j].Text) == 0) j++;
+                if (j == i) { result.Add(sorted[i++]); continue; }
+                var run = sorted.GetRange(i, j - i);
+                i = j;
+                if (run.Any(w => CountLetters(w.Text, false) > 0))
+                {
+                    double left = run.Min(w => w.BoundingRect.X), right = run.Max(w => w.BoundingRect.X + w.BoundingRect.Width);
+                    var eng = en.Lines.SelectMany(l => l.Words).Where(w =>
+                    {
+                        double cy = w.BoundingRect.Y + w.BoundingRect.Height / 2, cx = w.BoundingRect.X + w.BoundingRect.Width / 2;
+                        return cy >= top && cy <= bottom && cx >= left - 2 && cx <= right + 2;
+                    }).ToList();
+                    if (eng.Sum(w => w.Text.Length) * 2 >= run.Sum(w => w.Text.Length) && eng.Any(w => CountLetters(w.Text, false) > 0)) run = eng;
+                }
+                result.AddRange(run);
+            }
+            return result;
+        }
+
         /// All the text of a picture as plain lines, for copying: words grouped by line (the reader gives every word of a
-        /// line the same box height), lines top to bottom, and the words of an Arabic line right to left.
+        /// line the same box height), lines top to bottom, and the words of an Arabic line right to left, where a
+        /// stretch with Latin words ("shutdown /r /t 1") keeps its own order.
         public static string OcrText(string imageFile)
         {
             var words = OcrImageWords(imageFile);
@@ -599,18 +641,59 @@ namespace Klementina
             var sb = new StringBuilder();
             foreach (var line in lines)
             {
-                bool arabic = line.Any(w => w.Text.Any(ch => ch >= 0x0600 && ch <= 0x06FF));
-                var ordered = arabic ? line.OrderByDescending(w => w.Box.X) : line.OrderBy(w => w.Box.X);
-                sb.AppendLine(string.Join(" ", ordered.Select(w => w.Text)));
+                var visual = JoinSigns(line.OrderBy(w => w.Box.X).ToList());
+                string all = string.Concat(visual);
+                if (ArabicLetters(all) > 0 || (CountLetters(all, true) > 0 && CountLetters(all, false) == 0))
+                {
+                    var ordered = new List<string>();
+                    for (int i = visual.Count - 1; i >= 0; )
+                    {
+                        int j = i;
+                        while (j >= 0 && ArabicLetters(visual[j]) == 0) j--;
+                        if (j == i) { ordered.Add(visual[i--]); continue; }
+                        var run = visual.GetRange(j + 1, i - j);
+                        if (!run.Any(t => CountLetters(t, false) > 0)) run.Reverse();
+                        ordered.AddRange(run);
+                        i = j;
+                    }
+                    visual = ordered;
+                }
+                sb.AppendLine(FixCommand(string.Join(" ", visual)));
             }
             return sb.ToString().TrimEnd();
+        }
+
+        /// The words of a line, left to right; a "/", "\" or "-" the reader cut off its word ("/ t") goes back to it when
+        /// no real space is between them.
+        static List<string> JoinSigns(List<OcrLayout.Word> line)
+        {
+            var widths = line.Where(w => w.Text.Length > 1).Select(w => w.Box.Width / w.Text.Length).OrderBy(x => x).ToList();
+            double letter = widths.Count > 0 ? widths[widths.Count / 2] : 0;
+            var result = new List<string>();
+            for (int i = 0; i < line.Count; i++)
+            {
+                bool sign = i > 0 && System.Text.RegularExpressions.Regex.IsMatch(line[i - 1].Text, @"^[/\\-]+$") && ArabicLetters(line[i].Text) == 0;
+                if (sign && line[i].Box.X - line[i - 1].Box.Right < letter * 0.45) result[result.Count - 1] += line[i].Text;
+                else result.Add(line[i].Text);
+            }
+            return result;
+        }
+
+        /// Slips in commands, paths and key names, where the context leaves no doubt: "/t I" → "/t 1", "C : \" → "C:\", "A1t" → "Alt".
+        static string FixCommand(string s)
+        {
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"(?<=(^|\s)/[A-Za-z]{1,3} )[1Il|]['’]?(?=\s|$)", "1");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"(?<=(^|\s)/[A-Za-z]{1,3} )[Oo](?=\s|$)", "0");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"(?<![A-Za-z])([A-Z]) ?: ?\\ ?", @"$1:\");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\bA1t\b", "Alt");
+            return System.Text.RegularExpressions.Regex.Replace(s, @"\bCtr[1I]\b", "Ctrl");
         }
 
         /// A Latin word inside an Arabic line: the English reader's reading of the same spot is more reliable
         /// (the Arabic reader confuses l/I, O/0 in Latin text).
         static string LatinFromEnglish(OcrWord w, OcrResult en)
         {
-            if (en == null || CountLetters(w.Text, true) > 0) return w.Text;
+            if (en == null || ArabicLetters(w.Text) > 0 || (CountLetters(w.Text, true) > 0 && CountLetters(w.Text, false) == 0)) return w.Text;
             var r = w.BoundingRect;
             OcrWord best = null; double bestOverlap = 0;
             foreach (var e in en.Lines.SelectMany(l => l.Words))
