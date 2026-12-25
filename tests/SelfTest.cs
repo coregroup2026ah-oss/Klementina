@@ -502,6 +502,24 @@ namespace Klementina
         {
             // in tests, UI errors must surface as exceptions, never as dialogs on the user's screen
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            if (args[0] == "--tray-test") // an icon Windows has lost: refused before, taken again after
+            {
+                using (var icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "Klementina test", Visible = true })
+                {
+                    Pump(500);
+                    bool fresh = TrayHealth.Alive(icon);
+                    TrayHealth.Lose(icon); Pump(300);
+                    bool lost = !TrayHealth.Alive(icon);
+                    icon.Text = "still lost";                     // what the app did until now: nothing notices
+                    bool stays = !TrayHealth.Alive(icon);
+                    bool cured = TrayHealth.Ensure(icon) && TrayHealth.Alive(icon);
+                    bool shown = false; icon.BalloonTipShown += (s, e) => shown = true;
+                    icon.ShowBalloonTip(3000, "Klementina", "تجربة الإشعار بعد التصليح", ToolTipIcon.None);
+                    Pump(2500);
+                    Console.WriteLine("fresh " + fresh + "  lost " + lost + "  stays lost " + stays + "  cured " + cured + "  notification shown " + shown);
+                    return fresh && lost && stays && cured && shown ? 0 : 1;
+                }
+            }
             if (args[0] == "--can-heic") { Engines.AnswerHeic(); return 0; }
             if (args[0] == "--sel") // print what ExplorerSel sees for every Explorer window and the desktop
             {

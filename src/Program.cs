@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -65,8 +66,61 @@ namespace Klementina
         }
     }
 
+    /// Windows can lose track of an icon that is added while the PC is still starting up: it is drawn next to the clock,
+    /// but every notification and change sent to it is refused. NotifyIcon doesn't notice; adding it again cures it.
+    static class TrayHealth
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct IconData
+        {
+            public int Size; public IntPtr Window; public uint Id, Flags, Message; public IntPtr Icon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
+            public uint State, StateMask;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Info;
+            public uint Timeout;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string InfoTitle;
+            public uint InfoFlags; public Guid Guid; public IntPtr BalloonIcon;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW")]
+        static extern bool Send(uint message, ref IconData data);
+
+        const uint Modify = 1, Delete = 2;
+
+        static bool Tell(NotifyIcon icon, uint message)
+        {
+            const System.Reflection.BindingFlags inner = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var window = (NativeWindow)typeof(NotifyIcon).GetField("window", inner).GetValue(icon);
+            var d = new IconData { Window = window.Handle, Id = Convert.ToUInt32(typeof(NotifyIcon).GetField("id", inner).GetValue(icon)), Tip = "", Info = "", InfoTitle = "" };
+            d.Size = Marshal.SizeOf(d);
+            return Send(message, ref d);
+        }
+
+        /// An empty change: Windows accepts it only for an icon it knows.
+        public static bool Alive(NotifyIcon icon) { return Tell(icon, Modify); }
+
+        /// Adds the icon again if Windows no longer knows it; true when it is fine in the end.
+        public static bool Ensure(NotifyIcon icon)
+        {
+            try
+            {
+                if (!icon.Visible || Alive(icon)) return true;
+                icon.Visible = false;
+                icon.Visible = true;
+                return Alive(icon);
+            }
+            catch { return false; }
+        }
+
+        /// For the tests: makes Windows forget the icon while NotifyIcon believes it is there.
+        public static void Lose(NotifyIcon icon) { Tell(icon, Delete); }
+    }
+
     class App : ApplicationContext
     {
+        // the first minutes after the PC starts are when an icon gets lost
+        readonly System.Windows.Forms.Timer trayCheck = new System.Windows.Forms.Timer { Interval = 5000 };
+        int trayChecks;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly WheelForm wheel = new WheelForm();
         readonly InputHooks hooks;
@@ -88,6 +142,8 @@ namespace Klementina
 
             tray.Icon = plainIcon;
             tray.Visible = true;
+            trayCheck.Tick += (s, e) => { TrayHealth.Ensure(tray); if (++trayChecks >= 36) trayCheck.Stop(); };
+            trayCheck.Start();
             tray.BalloonTipClicked += (s, e) =>
             {
                 if (lastClick != null) { try { lastClick(); } catch { } }
@@ -355,6 +411,7 @@ namespace Klementina
             lastOutput = output;
             lastLink = null;
             lastClick = null;
+            TrayHealth.Ensure(tray);
             tray.BalloonTipTitle = title;
             tray.BalloonTipText = string.IsNullOrEmpty(text) ? " " : text;
             tray.BalloonTipIcon = icon;
@@ -410,6 +467,7 @@ namespace Klementina
 
         protected override void ExitThreadCore()
         {
+            trayCheck.Dispose();
             hooks.Dispose();
             if (ScreenTools.Recorder != null) ScreenTools.Recorder.Stop();
             hotkey.UnregisterAll();
