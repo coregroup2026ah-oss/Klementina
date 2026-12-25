@@ -138,6 +138,54 @@ namespace Klementina
             NvidiaRecorder.Pretend = null;
         }
 
+        /// What moves right after a still time must be in the video from its first moment: a square stands still for three
+        /// seconds, then brightens evenly for 0.6 s, and the yellow circle crosses the screen beside it.
+        static void MotionTest(string od, Action<string, bool, string> check)
+        {
+            var scr = Screen.PrimaryScreen.Bounds;
+            string v = Path.Combine(od, "motion.mp4"); Ops.TryDelete(v);
+            bool mic = Settings.RecordMic, halo = Settings.RecordHalo, clicks = Settings.RecordClicks, arrow = Settings.RecordCursor;
+            Settings.RecordMic = Settings.RecordCursor = Settings.RecordClicks = false; Settings.RecordHalo = true;
+            NvidiaRecorder.Pretend = true;
+            const int ms = 600;
+            using (var square = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(scr.X + 300, scr.Y + 240, 900, 300), TopMost = true, ShowInTaskbar = false, BackColor = Color.Black })
+            {
+                square.Show(); Pump(200);
+                CursorHalo.TestAt = new Point(scr.X + 400, scr.Y + 450);
+                var rec = new ScreenRecorder(scr, v);
+                rec.Start(); AfterNotice(); Pump(3000);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < ms)
+                {
+                    int g = (int)(sw.ElapsedMilliseconds * 255 / ms);
+                    using (var gr = square.CreateGraphics()) using (var b = new SolidBrush(Color.FromArgb(g, g, g))) gr.FillRectangle(b, 0, 0, 900, 120);
+                    CursorHalo.TestAt = new Point(scr.X + 400 + (int)sw.ElapsedMilliseconds, scr.Y + 450);
+                    Application.DoEvents(); System.Threading.Thread.Sleep(1);
+                }
+                Pump(400); rec.Stop();
+                CursorHalo.TestAt = null;
+            }
+            NvidiaRecorder.Pretend = null;
+            Settings.RecordMic = mic; Settings.RecordHalo = halo; Settings.RecordClicks = clicks; Settings.RecordCursor = arrow;
+            var levels = Spot(v, new Rectangle(340, 270, 40, 40), Path.Combine(od, "spot.raw")).Select(c => (int)c.G).ToList();
+            int leap = 0;
+            for (int i = 1; i < levels.Count; i++) leap = Math.Max(leap, levels[i] - levels[i - 1]);
+            // the circle's way, as a strip: how many pictures show it at a new place
+            string raw = Path.Combine(od, "strip.raw"), log; Ops.TryDelete(raw);
+            Ops.Run(Engines.Ffmpeg, "-hide_banner -loglevel error -y -i " + Ops.Q(v) + " -an -vf crop=800:8:340:446,scale=800:1:flags=area -f rawvideo -pix_fmt gray " + Ops.Q(raw), out log);
+            var strip = File.ReadAllBytes(raw);
+            int places = 0, last = -1, jump = 0;
+            for (int f = 0; f + 800 <= strip.Length; f += 800)
+            {
+                int first = Array.FindIndex(strip, f, 800, q => q > 60); if (first < 0) continue; first -= f;
+                if (last >= 0 && Math.Abs(first - last) > 1) { places++; jump = Math.Max(jump, Math.Abs(first - last)); }
+                last = first;
+            }
+            Ops.TryDelete(raw);
+            check("movement after a still time is all there", levels.Count > 0 && levels.Max() > 230 && leap < 40, "reached " + (levels.Count > 0 ? levels.Max() : 0) + ", biggest leap " + leap + " of 255 (" + leap * ms / 255 + " ms missing)  " + ScreenRecorder.LastGrabber);
+            check("the yellow circle follows smoothly", places > 0 && jump < 60, places + " places in " + ms + " ms, biggest step " + jump + " px");
+        }
+
         /// True when .NET's clean-up of unused objects runs to its end.
         static bool CleanUpRuns()
         {
@@ -260,6 +308,7 @@ namespace Klementina
             NvidiaRecorder.Pretend = null;
             mark.Hide();
             TaskbarTest(od, check);
+            MotionTest(od, check);
 
             // 3. the real keys, with the real tray program
             string opened = null;
@@ -749,6 +798,14 @@ namespace Klementina
                 return 0;
             }
             if (args[0] == "--record-tests") return RecordTests(args[1]); // --record-tests <out dir>: one-key recording, pausing, shortcuts (takes the screen for a minute)
+            if (args[0] == "--motion-test") // --motion-test <out dir>: five seconds of recording, nothing else
+            {
+                Settings.Load(); Settings.Lang = "ar"; Settings.RecordHeight = 0; Settings.RecordFps = 240; Engines.Refresh(); Native.MakeDpiAware();
+                Directory.CreateDirectory(args[1]);
+                int failed = 0;
+                MotionTest(args[1], (name, pass, info) => { if (!pass) failed++; Console.WriteLine((pass ? "ok   " : "FAIL ") + name + "  " + info); });
+                return failed;
+            }
             if (args[0] == "--taskbar-test")
             {
                 Settings.Load(); Settings.Lang = "ar"; Settings.RecordMic = false; Settings.RecordHeight = 0; Engines.Refresh(); Native.MakeDpiAware();

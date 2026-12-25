@@ -620,7 +620,7 @@ namespace Klementina
                 if (p.WaitForExit(100)) { p.Dispose(); return false; }
                 if (to.VideoStart == 0) nudge.Flip();
             }
-            nudge.Hide();
+            if (grabber == "gfx") nudge.Beat(); else nudge.Hide();
             to.Video = p;
             // it quit on its own (not at a pause or the end): save what there is
             Action lost = () => { if (part == to) Stop(); };
@@ -690,6 +690,7 @@ namespace Klementina
         void End(Part p)
         {
             p.Ended = Clock();
+            nudge.Rest();
             nudge.Flip();
             Thread.Sleep(30);
             nudge.Flip();
@@ -1036,6 +1037,59 @@ namespace Klementina
 
         protected override bool ShowWithoutActivation { get { return true; } }
         public void Flip() { Visible = !Visible; if (Visible) Update(); }
+
+        [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+        PictureClock beat;
+
+        /// Keeps new pictures coming while nothing on the screen moves. Without them FFmpeg fills a still time up in one
+        /// go when the next picture comes (2.5 s are 600 pictures, over half a second of work), and what the pointer does
+        /// meanwhile is lost: it stood still in the video and then leapt across the screen.
+        public void Beat()
+        {
+            if (beat != null) return;
+            if (!Visible) Flip();
+            IntPtr h = Handle;
+            byte alpha = 2;
+            var since = Stopwatch.StartNew();
+            beat = new PictureClock(() =>
+            {
+                if (since.ElapsedMilliseconds < 12) return;
+                since.Restart();
+                alpha ^= 1;                              // 2 or 3 of 255 on one pixel: a change for Windows, not for the eye
+                SetLayeredWindowAttributes(h, 0, alpha, 2);
+            });
+        }
+
+        public void Rest() { if (beat != null) { beat.Dispose(); beat = null; } }
+        protected override void Dispose(bool disposing) { if (disposing) Rest(); base.Dispose(disposing); }
+    }
+
+    /// Runs a step before every picture the screen shows (240 a second on a 240 Hz one), on a thread of its own: a
+    /// window's timer comes about 60 times a second, and later still when the program is busy. The step may only use
+    /// calls that don't wait for the window's thread.
+    sealed class PictureClock : IDisposable
+    {
+        [DllImport("dwmapi.dll")] static extern int DwmFlush();
+        readonly Thread thread;
+        volatile bool stop;
+
+        public PictureClock(Action step)
+        {
+            thread = new Thread(() =>
+            {
+                var sw = new Stopwatch();
+                while (!stop)
+                {
+                    sw.Restart();
+                    if (DwmFlush() != 0) Thread.Sleep(8);
+                    else if (sw.ElapsedMilliseconds < 1) Thread.Sleep(1);     // it didn't wait: never spin
+                    try { if (!stop) step(); } catch { }                       // one step missed is no reason to lose the recording
+                }
+            }) { IsBackground = true, Priority = ThreadPriority.Highest };
+            thread.Start();
+        }
+
+        public void Dispose() { stop = true; thread.Join(1000); }
     }
 
     /// Two bars, or a triangle while the recording is paused.
@@ -1117,7 +1171,9 @@ namespace Klementina
         readonly bool halo, clicks;
         readonly float sc;
         readonly int size;
-        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 15 };
+        PictureClock clock;
+        IntPtr window;
+        bool drawnPlain;      // what is drawn now is the circle alone: to follow the pointer it only has to move
         readonly List<KeyValuePair<int, bool>> rings = new List<KeyValuePair<int, bool>>();   // start time, right button
         const int RingMs = 450;
         bool wasLeft, wasRight, heldDrawn;
@@ -1134,7 +1190,6 @@ namespace Klementina
             sc = Native.ScaleAt(Cursor.Position);
             size = (int)(100 * sc);
             Bounds = new Rectangle(Cursor.Position.X - size / 2, Cursor.Position.Y - size / 2, size, size);
-            tick.Tick += (s, e) => Step();
         }
 
         protected override CreateParams CreateParams
@@ -1148,15 +1203,17 @@ namespace Klementina
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
-        protected override void OnShown(EventArgs e) { base.OnShown(e); Step(); tick.Start(); }
-        protected override void Dispose(bool disposing) { if (disposing) tick.Dispose(); base.Dispose(disposing); }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); window = Handle; Step(); clock = new PictureClock(Step); }
+        protected override void Dispose(bool disposing) { if (disposing && clock != null) { clock.Dispose(); clock = null; } base.Dispose(disposing); }
 
         internal static Point? TestAt;   // self-test: a fixed spot instead of the real pointer
 
         /// Self-test: as if the button had just been pressed.
-        internal void TestClick(bool right) { rings.Add(new KeyValuePair<int, bool>(Environment.TickCount, right)); lastAt = new Point(int.MinValue, 0); }
+        internal void TestClick(bool right) { lock (rings) { rings.Add(new KeyValuePair<int, bool>(Environment.TickCount, right)); lastAt = new Point(int.MinValue, 0); } }
 
-        void Step()
+        void Step() { lock (rings) Follow(); }
+
+        void Follow()
         {
             bool left = (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 0x02 : 0x01) & 0x8000) != 0;
             bool right = (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 0x01 : 0x02) & 0x8000) != 0;
@@ -1173,7 +1230,15 @@ namespace Klementina
             if (at == lastAt && rings.Count == 0 && held == heldDrawn) return;   // nothing changed
             lastAt = at;
             heldDrawn = held;
+            bool plain = rings.Count == 0 && !held;
+            if (plain && drawnPlain)
+            {
+                var to = new Native.POINT(at.X - size / 2, at.Y - size / 2);
+                Native.MoveLayeredWindow(window, IntPtr.Zero, ref to, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero, 0);
+                return;
+            }
             Draw(at, now, held, left);
+            drawnPlain = plain;
         }
 
         void Draw(Point at, int now, bool held, bool left)
@@ -1222,7 +1287,7 @@ namespace Klementina
                 var src = new Native.POINT(0, 0);
                 var dst = new Native.POINT(topLeft.X, topLeft.Y);
                 var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = Native.AC_SRC_ALPHA };
-                Native.UpdateLayeredWindow(Handle, screen, ref dst, ref sz, mem, ref src, 0, ref blend, Native.ULW_ALPHA);
+                Native.UpdateLayeredWindow(window, screen, ref dst, ref sz, mem, ref src, 0, ref blend, Native.ULW_ALPHA);
             }
             finally
             {
